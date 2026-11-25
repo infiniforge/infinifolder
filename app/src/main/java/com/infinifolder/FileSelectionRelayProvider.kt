@@ -35,6 +35,8 @@ class FileSelectionRelayProvider : ContentProvider() {
 
     private val embeddedBrowsers by lazy { com.infinifolder.overlay.EmbeddedBrowserSessions(requireNotNull(context).applicationContext) }
 
+    private val launchPrograms by lazy { LaunchProgramsBroker(requireNotNull(context).applicationContext) }
+
     override fun onCreate() = true
 
     /**
@@ -43,6 +45,35 @@ class FileSelectionRelayProvider : ContentProvider() {
      * credentials and provider implementations stay inside InfiniFolder.
      */
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method == LaunchProgramsBroker.METHOD) {
+            val app = requireNotNull(context)
+            val caller = callingPackage
+            val uid = Binder.getCallingUid()
+            if (caller != LaunchProgramsBroker.CALLER ||
+                app.packageManager.getPackagesForUid(uid)?.contains(caller) != true
+            ) throw SecurityException("Programs is unavailable to this caller")
+            val args = extras ?: Bundle()
+            val openSelection = if (args.getString("operation") == "open-selection") {
+                require(args.getInt("version") == 1) { "Unsupported Programs protocol" }
+                Uri.parse(requireNotNull(args.getString("selection"))).also(::requireReadGrant)
+            } else null
+            val identity = Binder.clearCallingIdentity()
+            try {
+                if (args.getString("operation") == "workspace-preview") {
+                    check(android.os.Build.VERSION.SDK_INT >= 30)
+                    require(args.getInt("version") == 1) { "Unsupported Programs protocol" }
+                    return embeddedBrowsers.workspacePreview(uid, Uri.parse(requireNotNull(args.getString("directory"))))
+                }
+                if (openSelection != null) {
+                    val item = record(openSelection)
+                        ?: throw IllegalArgumentException("The selected item has expired")
+                    return launchPrograms.openSelection(item.source, item.mime)
+                }
+                return launchPrograms.call(args)
+            } finally {
+                Binder.restoreCallingIdentity(identity)
+            }
+        }
         if (method == io.github.gretchycat.infiniselect.EmbeddedBrowserProtocol.METHOD) {
             check(android.os.Build.VERSION.SDK_INT >= 30) { "Embedded Folder views require Android 11 or newer" }
             val app = requireNotNull(context)

@@ -1,0 +1,118 @@
+package com.infinifolder.overlay
+
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.os.Parcel
+import android.os.RemoteException
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+
+/** Relays Folder-owned touch gestures and resolves drops against the live browser views. */
+internal object LauncherFileDrags {
+    const val BEGIN = 1
+    const val MOVE = 2
+    const val DROP = 3
+    const val CANCEL = 4
+    const val FLOATING = "floating"
+    const val PROGRAMS = "programs"
+    const val DOCK = "dock"
+
+    private const val CALLBACK_DESCRIPTOR = "com.infiniforge.launch.HomeCallbacks"
+    private const val CALLBACK_VERSION = 1
+    private const val CALLBACK_DRAG = IBinder.FIRST_CALL_TRANSACTION
+    private const val CALLBACK_REFRESH = IBinder.FIRST_CALL_TRANSACTION + 1
+
+    private class Host(val lifetime: IBinder, val callback: IBinder) {
+        val death = IBinder.DeathRecipient { detach(lifetime) }
+    }
+
+    @Volatile private var host: Host? = null
+    private val main = Handler(Looper.getMainLooper())
+    private val browsers = linkedSetOf<FolderBrowserController>()
+    private val dialogs = mutableSetOf<Any>()
+    val attached: Boolean get() = host != null
+
+    @Synchronized
+    fun attach(lifetime: IBinder, callback: IBinder) {
+        val newHost = Host(lifetime, callback)
+        lifetime.linkToDeath(newHost.death, 0)
+        host?.let { it.lifetime.unlinkToDeath(it.death, 0) }
+        host = newHost
+        if (!lifetime.isBinderAlive) detach(lifetime)
+    }
+
+    @Synchronized
+    fun detach(lifetime: IBinder) {
+        val previous = host?.takeIf { it.lifetime == lifetime } ?: return
+        host = null
+        previous.lifetime.unlinkToDeath(previous.death, 0)
+    }
+
+    fun send(action: Int, surface: String, x: Float, y: Float, token: String? = null, icon: Bitmap? = null) {
+        val callback = host?.callback ?: return
+        transact(callback, CALLBACK_DRAG) { data ->
+            data.writeInt(action)
+            data.writeString(surface)
+            data.writeFloat(x)
+            data.writeFloat(y)
+            data.writeString(token)
+            data.writeParcelable(icon, 0)
+        }
+    }
+
+    fun notifyHomeChanged(callback: IBinder?) {
+        callback?.let { transact(it, CALLBACK_REFRESH) {} }
+    }
+
+    private inline fun transact(callback: IBinder, code: Int, write: (Parcel) -> Unit) {
+        val data = Parcel.obtain()
+        try {
+            data.writeInterfaceToken(CALLBACK_DESCRIPTOR)
+            data.writeInt(CALLBACK_VERSION)
+            write(data)
+            callback.transact(code, data, null, IBinder.FLAG_ONEWAY)
+        } catch (_: RemoteException) {
+            // Home may have stopped while Folder finished a transfer or gesture.
+        } finally {
+            data.recycle()
+        }
+    }
+
+    fun add(browser: FolderBrowserController) {
+        browsers.add(browser)
+        if (dialogs.isNotEmpty()) browser.setLauncherTransferVisible(true)
+    }
+
+    fun remove(browser: FolderBrowserController) {
+        browsers.remove(browser)
+    }
+
+    fun showDialog(owner: Any, visible: Boolean) {
+        if (visible) dialogs.add(owner) else dialogs.remove(owner)
+        browsers.forEach { it.setLauncherTransferVisible(dialogs.isNotEmpty()) }
+    }
+
+    fun refreshFloating() {
+        main.post { browsers.forEach { it.refreshLauncherFloating() } }
+    }
+
+    data class Target(val directory: Uri, val folder: Uri?)
+
+    fun target(screenX: Float, screenY: Float, surface: String?, localX: Float, localY: Float): Target? {
+        val query = FutureTask {
+            val live = browsers.toList().asReversed()
+            live.firstNotNullOfOrNull { it.floatingLauncherDropTarget(screenX, screenY) }
+                ?: surface?.let { key -> live.firstNotNullOfOrNull { it.embeddedLauncherDropTarget(key, localX, localY) } }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) query.run() else main.post(query)
+        return try {
+            query.get(1, TimeUnit.SECONDS)
+        } finally {
+            query.cancel(false)
+        }
+    }
+}

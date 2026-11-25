@@ -171,3 +171,9 @@ provider MIME types are only candidates. Firmware `.img` and ROM `.a26`, `.a52`,
 `.a78` files that fail container verification follow ordinary file selection,
 including resolved `.iflink` targets; successful archive/image reads remain
 browsable. Verification runs off the UI thread and discards stale results.
+
+## InfiniLaunch Programs
+
+The same selection authority also supplies the caller-scoped
+[Programs provider contract](launch-programs.md) and embeds Folder's browser
+for InfiniLaunch. Programs operates on ordinary links in shared storage.

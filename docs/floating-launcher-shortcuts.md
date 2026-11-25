@@ -17,8 +17,10 @@ browsable archive/disk-image containers open in the floating browser; ordinary
 files follow their existing viewer/open route, application links launch the app,
 and `.iflink`/symbolic links resolve through the existing storage/link service.
 Resolved web links launch the browser or registered Android URI handler directly
-from the transparent dispatcher, without opening the InfiniFolder browser first.
-Overlay permission still uses the existing prompt and full-browser fallback.
+from the transparent dispatcher, without opening the InfiniFolder browser first. When a
+container opens in a floating window, the full Folder activity is finished or its task is
+backgrounded so it does not remain visible behind the overlay. Overlay permission still
+uses the existing prompt and full-browser fallback.
 Office/EPUB/APK and other recognized package documents keep their existing open
 routes rather than becoming folders merely because they contain an archive.
 
@@ -139,13 +141,19 @@ took 18 seconds. Logs: `build/launcher-container-name/app-build.log` and
 `app-build-final.log` in the same directory. Existing unrelated workspace changes
 were included in the build and preserved separately.
 
-## Task switching
+## Task switching and dismissal
 
-The overlay dismisses on Android system-dialog/Recents/Home events and focus
-loss/outside touch while preserving geometry. This newer lifecycle increment still
-needs focused Recents/quick-switch/reopen checks; earlier shortcut acceptance is
-retained. The title-bar maximize action opens the current container in the browser.
+The floating browser dismisses when tapped outside, when another app takes focus,
+and on Android Home/Recents task-switch events; its last geometry is preserved.
+Opening the search dialog does not dismiss the browser, and dismissing search by
+itself leaves the browser open. Active launcher file transfers and native shortcut
+drags also suppress focus-loss dismissal so the window remains available through the
+drop action. The title-bar maximize action opens the current container in the browser.
 The browser toolbar can reopen its current directory as a floating window.
+
+The floating overlay's outside-tap, search, app-switch and drop lifecycle has not yet
+been confirmed on-device; verify tapping the surrounding screen, opening another app
+or Recents, opening and closing search, and completing or canceling a launcher drop.
 
 ## Breadcrumb title bar
 

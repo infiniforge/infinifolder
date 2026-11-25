@@ -7,22 +7,29 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
+import android.os.FileObserver
 import android.os.Handler
+import android.os.SystemClock
 import android.os.ResultReceiver
 import android.os.storage.StorageManager
 import android.provider.DocumentsContract
 import android.provider.Settings
 import android.view.DragEvent
 import android.view.Gravity
+import android.view.GestureDetector
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -33,17 +40,20 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
 import com.infinifolder.BrowserLocations
+import com.infinifolder.DesktopTransferRequests
 import com.infinifolder.FileEntryCard
 import com.infinifolder.FileIconView
 import com.infinifolder.FileViewGrid
 import com.infinifolder.BrowserViewMode
 import com.infinifolder.HomeItemActivity
+import com.infinifolder.LaunchProgramsBroker
 import com.infinifolder.HomeShortcutDragActivity
 import com.infinifolder.HomeShortcuts
 import com.infinifolder.MainActivity
 import com.infinifolder.PinBoardDirectory
 import com.infinifolder.PullToRefreshScrollView
 import com.infinifolder.ResourceIconResolver
+import com.infinifolder.StorageSearchDialog
 import com.infinifolder.SelectionBreadcrumb
 import com.infinifolder.SelectionBreadcrumbState
 import com.infinifolder.SelectionLocationFallback
@@ -55,6 +65,7 @@ import com.infinifolder.model.ProviderResult
 import com.infinifolder.model.ResourceEntry
 import com.infinifolder.model.ResourceMetadata
 import com.infinifolder.model.ResourceRef
+import com.infinifolder.shortcut.ShortcutInfo
 import com.infinifolder.storage.StorageRuntime
 import com.infinifolder.theme.ThemeManager
 import com.infinifolder.theme.ThemeColors
@@ -62,6 +73,9 @@ import io.github.gretchycat.infiniselect.FileSelectionContract
 import java.io.IOException
 import java.util.function.Consumer
 import kotlin.math.roundToInt
+
+private const val WORKSPACE_EDIT_ACTION = "workspace_edit"
+private const val LAUNCH_BACKGROUND_ALPHA = 51
 
 /**
  * Read-only floating browser. It shares the application's storage graph and leaves edits to
@@ -76,6 +90,7 @@ internal class FolderBrowserController(
     private val locationChanged: (Uri?, Boolean) -> Unit = { _, _ -> },
     private val updateAttachedWindow: ((View, WindowManager.LayoutParams) -> Unit)? = null,
     private val setWindowBackgroundBlurRadius: ((Int) -> Unit)? = null,
+    private val openEmbeddedSelections: Boolean = false,
 ) : ContextWrapper(context) {
     private lateinit var windows: WindowManager
     private lateinit var runtime: StorageRuntime
@@ -87,6 +102,12 @@ internal class FolderBrowserController(
     private lateinit var breadcrumbScroll: HorizontalScrollView
     private lateinit var grid: LinearLayout
     private lateinit var scroll: PullToRefreshScrollView
+    private lateinit var strip: HorizontalScrollView
+    private lateinit var stripItems: LinearLayout
+    private var stripIcons: Int? = null
+    private var workspaceShortcutLabels: Map<ResourceRef, String> = emptyMap()
+    private var embeddedBackgroundAlpha: Int? = null
+    private var restoreStripX: Int? = null
     private var largeEntrySurface: VirtualizedEntrySurface? = null
     private var toolbar: View? = null
     private var viewModeToggle: View? = null
@@ -150,6 +171,16 @@ internal class FolderBrowserController(
     private var renderGeneration = 0
     private var windowView: View? = null
     private var loadGeneration = 0
+    private var navigationGeneration = 0
+    private val launcherRefreshHandler = Handler(android.os.Looper.getMainLooper())
+    private var launcherObserver: FileObserver? = null
+    private var launcherObservedDirectory: Uri? = null
+    private var launcherTouchActive = false
+    private var searchDialogVisible = false
+    private var launcherTransferActive = false
+    private var suppressHostDismissUntil = 0L
+    private var deferredListing: (() -> Unit)? = null
+    private val refreshLauncherDirectory = Runnable { refresh() }
     private var currentEntries: List<ResourceEntry> = emptyList()
     private var listingReady = false
     private var resizeReflowScheduled = false
@@ -166,6 +197,7 @@ internal class FolderBrowserController(
 
     private val dragItems = mutableListOf<DragItem>()
     private var launcherDrag: LauncherDrag? = null
+    private var launcherTransferFlags: Int? = null
     private var systemDialogsRegistered = false
     // Keep API 33 types out of the service's field signatures for API 26 devices.
     private var floatingBackDispatcher: Any? = null
@@ -196,7 +228,7 @@ internal class FolderBrowserController(
             override fun onReceive(context: Context, intent: Intent) {
                 // Recents/Home can leave an application overlay focused. Receiving
                 // this system event does not request that Android close its own UI.
-                if (intent.action == Intent.ACTION_CLOSE_SYSTEM_DIALOGS) dismissWindow()
+                if (intent.action == Intent.ACTION_CLOSE_SYSTEM_DIALOGS) dismissFromHost()
             }
         }
 
@@ -306,6 +338,7 @@ internal class FolderBrowserController(
         hideUnsupportedSelectionFiles =
             intent?.getBooleanExtra(EXTRA_HIDE_UNSUPPORTED, false) == true
         val embeddedState = if (embedded) intent?.getBundleExtra("browserState") else null
+        restoreStripX = embeddedState?.takeIf { it.containsKey("scrollX") }?.getInt("scrollX")
         selectionRestoreScrollY =
             (embeddedState?.getInt("scroll") ?: intent?.getIntExtra(EXTRA_SELECTION_SCROLL_Y, 0))
                 ?.coerceAtLeast(0)
@@ -436,11 +469,91 @@ internal class FolderBrowserController(
         root =
             object : FrameLayout(this) {
                     private var receivedFocus = false
+                    private var widgetHoldHandled = false
+                    private var heldItem: DragItem? = null
+                    private var heldX = 0f
+                    private var heldY = 0f
+                    private var draggingItem = false
+                    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+                    private val widgetHold = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
+                        override fun onDown(event: MotionEvent) = true
+
+                        override fun onLongPress(event: MotionEvent) {
+                            if (current == null) return
+                            val transfer = LauncherFileDrags.attached && usesLauncherTouch()
+                            if (!transfer && !handlesWorkspaceHold()) return
+                            val item = if (transfer) launcherItemAt(event.x, event.y, contentOnly = true) else null
+                            if (item == null && !handlesWorkspaceHold()) return
+                            widgetHoldHandled = true
+                            heldItem = item
+                            heldX = event.x
+                            heldY = event.y
+                            cancelWidgetTouch(event)
+                        }
+                    })
+
+                    private fun editWorkspaceWidget() {
+                        val source = current ?: return
+                        finishSelection(
+                                FileSelectionContract.RESULT_SELECTED,
+                                Bundle().apply {
+                                    putString(FileSelectionContract.EXTRA_RESULT_URI, source.toString())
+                                    putString(FileSelectionContract.EXTRA_RESULT_NAME, currentDisplayName)
+                                    putString(FileSelectionContract.EXTRA_RESULT_FILE_ACTION, WORKSPACE_EDIT_ACTION)
+                                },
+                            )
+                    }
+
+                    private fun sendDrag(action: Int, event: MotionEvent, token: String? = null, icon: Bitmap? = null) {
+                        when (action) {
+                            LauncherFileDrags.BEGIN -> launcherTransferActive = true
+                            LauncherFileDrags.DROP, LauncherFileDrags.CANCEL -> launcherTransferActive = false
+                        }
+                        LauncherFileDrags.send(action, launcherSurface(), if (embedded) event.x else event.rawX,
+                            if (embedded) event.y else event.rawY, token, icon)
+                    }
+
+                    private fun handleHeldTouch(event: MotionEvent) {
+                        val item = heldItem
+                        when (event.actionMasked) {
+                            MotionEvent.ACTION_MOVE -> if (item != null) {
+                                if (draggingItem) sendDrag(LauncherFileDrags.MOVE, event)
+                                else if (kotlin.math.abs(event.x - heldX) > touchSlop || kotlin.math.abs(event.y - heldY) > touchSlop) {
+                                    draggingItem = true
+                                    sendDrag(LauncherFileDrags.BEGIN, event, icon = launcherDragIcon(item))
+                                }
+                            }
+                            MotionEvent.ACTION_UP -> {
+                                if (draggingItem && item != null) {
+                                    val token = DesktopTransferRequests.registerDrag(item.entry.uri)
+                                    sendDrag(LauncherFileDrags.DROP, event, token)
+                                } else if (handlesWorkspaceHold()) editWorkspaceWidget()
+                                else if (embedded && openEmbeddedSelections) current?.let { launchInMain(it, inApp = true) }
+                                draggingItem = false
+                                heldItem = null
+                            }
+                            MotionEvent.ACTION_CANCEL, MotionEvent.ACTION_POINTER_DOWN -> {
+                                if (draggingItem) sendDrag(LauncherFileDrags.CANCEL, event)
+                                draggingItem = false
+                                heldItem = null
+                            }
+                        }
+                    }
+
+                    private fun cancelWidgetTouch(event: MotionEvent) {
+                        val cancel = MotionEvent.obtain(event)
+                        try {
+                            cancel.action = MotionEvent.ACTION_CANCEL
+                            super.dispatchTouchEvent(cancel)
+                        } finally {
+                            cancel.recycle()
+                        }
+                    }
 
                     override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
                         super.onWindowFocusChanged(hasWindowFocus)
                         if (hasWindowFocus) receivedFocus = true
-                        else if (receivedFocus && !embedded) dismissWindow()
+                        else if (receivedFocus && !embedded) dismissFromHost()
                     }
 
                     override fun dispatchKeyEvent(event: android.view.KeyEvent): Boolean {
@@ -464,11 +577,46 @@ internal class FolderBrowserController(
                     }
 
                     override fun dispatchTouchEvent(event: MotionEvent): Boolean {
-                        if (event.actionMasked == MotionEvent.ACTION_OUTSIDE) {
-                            dismissWindow()
+                        val action = event.actionMasked
+                        if (action == MotionEvent.ACTION_OUTSIDE) {
+                            dismissFromHost()
                             return true
                         }
-                        return super.dispatchTouchEvent(event)
+                        if (!searchDialogVisible && usesLauncherTouch() && action == MotionEvent.ACTION_DOWN) {
+                            launcherTouchActive = true
+                        }
+                        return try {
+                            if (searchDialogVisible) {
+                                super.dispatchTouchEvent(event)
+                            } else if (usesLauncherTouch() || handlesWorkspaceHold()) {
+                                if (action == MotionEvent.ACTION_DOWN) {
+                                    widgetHoldHandled = false
+                                    heldItem = null
+                                    draggingItem = false
+                                }
+                                widgetHold.onTouchEvent(event)
+                                if (widgetHoldHandled) {
+                                    handleHeldTouch(event)
+                                    true
+                                } else super.dispatchTouchEvent(event) || handlesWorkspaceHold()
+                            } else super.dispatchTouchEvent(event)
+                        } finally {
+                            if (launcherTouchActive && (action == MotionEvent.ACTION_UP ||
+                                    action == MotionEvent.ACTION_CANCEL)
+                            ) {
+                                launcherTouchActive = false
+                                if (deferredListing != null) {
+                                    // Let a card's posted click run before replacing it.
+                                    launcherRefreshHandler.post {
+                                        if (!launcherTouchActive) {
+                                            val ready = deferredListing
+                                            deferredListing = null
+                                            ready?.invoke()
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
                 }
                 .apply {
@@ -489,15 +637,16 @@ internal class FolderBrowserController(
                         else
                             when (event.action) {
                                 DragEvent.ACTION_DRAG_STARTED ->
-                                    event.clipDescription?.hasMimeType(
-                                        HomeShortcutDragActivity.MIME_TYPE
-                                    ) == true
+                                    event.clipDescription?.let {
+                                        it.hasMimeType(HomeShortcutDragActivity.MIME_TYPE) ||
+                                            it.hasMimeType(DesktopTransferRequests.DRAG_MIME)
+                                    } == true
                                 DragEvent.ACTION_DRAG_ENDED -> {
                                     clearLauncherDrag(cancel = false)
-                                    dismissWindow()
+                                    launcherTransferActive = false
                                     true
                                 }
-                                else -> false // The Home drop activity owns shortcut creation.
+                                else -> false
                             }
                     }
                 }
@@ -582,13 +731,26 @@ internal class FolderBrowserController(
                 }
             }
         viewModeToggle = viewToggle
+        val searchAction = TextView(this).apply {
+            text = "🔍"
+            gravity = Gravity.CENTER
+            textSize = 22f
+            setTextColor(theme.toolbarText)
+            minWidth = dp(48)
+            minimumHeight = dp(48)
+            contentDescription = "Search this folder"
+            tooltipText = contentDescription
+            setOnClickListener { showCurrentFolderSearch() }
+        }
         updateViewModeToggleLabel()
         installTitleBarFallbackDrag(viewToggle)
+        installTitleBarFallbackDrag(searchAction)
         installTitleBarFallbackDrag(openFull)
         selectionDoneView?.let(::installTitleBarFallbackDrag)
         bar.addView(containerIcon)
         bar.addView(breadcrumbScroll)
         bar.addView(viewToggle)
+        bar.addView(searchAction)
         bar.addView(openFull)
         bar.addView(selectionDoneView)
         grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -614,7 +776,8 @@ internal class FolderBrowserController(
                                 (iconMode || isCardContentHit(item, localX.toFloat(), localY.toFloat()))
                         }
                         ?.let { item ->
-                            if (selectionMode) handleSelectionLongPress(item.entry, item.card)
+                            if (LauncherFileDrags.attached && usesLauncherTouch()) true
+                            else if (selectionMode) handleSelectionLongPress(item.entry, item.card)
                             else startLauncherDrag(item)
                         } ?: if (!selectionMode && !embedded) true else selectionMode
                 }
@@ -651,11 +814,25 @@ internal class FolderBrowserController(
                     }
                 )
             }
+        stripItems = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        strip = HorizontalScrollView(this).apply {
+            layoutDirection = View.LAYOUT_DIRECTION_LTR
+            isHorizontalScrollBarEnabled = false
+            isFillViewport = true
+            visibility = View.GONE
+            addView(stripItems, FrameLayout.LayoutParams(-2, -1))
+            setOnScrollChangeListener { _, _, _, _, _ -> loadVisibleIcons() }
+        }
         val content =
             LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 addView(bar, LinearLayout.LayoutParams(-1, dp(TOOLBAR_HEIGHT_DP)))
                 addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+                addView(strip, LinearLayout.LayoutParams(-1, 0, 1f))
             }
         root.addView(content, FrameLayout.LayoutParams(-1, -1))
         applyToolbarVisibility()
@@ -690,6 +867,7 @@ internal class FolderBrowserController(
         root.isFocusable = true
         root.isFocusableInTouchMode = true
         attachView(root, params)
+        if (usesLauncherTouch()) LauncherFileDrags.add(this)
         root.requestFocus()
         if (!embedded) {
             registerFloatingBackCallback(root)
@@ -985,7 +1163,20 @@ internal class FolderBrowserController(
             show(navigationRoot, selectionRootName(), resetRoot = true)
             return
         }
+        if (current == uri && stripIcons != null && restoreStripX == null) {
+            restoreStripX = strip.scrollX
+        } else if (current != null && current != uri) {
+            restoreStripX = null
+            stripIcons = null
+            embeddedBackgroundAlpha = null
+            applyToolbarVisibility()
+        }
+        val sortWorkspaceByName = handlesWorkspaceHold()
+        val sameDirectory = current == uri && !resetRoot
+        val keepListing = openEmbeddedSelections && sameDirectory && listingReady
+        if (!sameDirectory) navigationGeneration++
         current = uri
+        observeLauncherDirectory(uri)
         val headerName = displayName?.takeIf { it.isNotBlank() } ?: containerName(uri)
         currentDisplayName = headerName
         val breadcrumbToken = ++breadcrumbGeneration
@@ -1004,10 +1195,13 @@ internal class FolderBrowserController(
         }
         persistSelectionBreadcrumbs()
         renderBreadcrumbs()
-        renderGeneration++
-        pendingIcons.clear()
-        currentEntries = emptyList()
-        listingReady = false
+        if (!keepListing) {
+            renderGeneration++
+            pendingIcons.clear()
+            currentEntries = emptyList()
+            workspaceShortcutLabels = emptyMap()
+            listingReady = false
+        }
         val generation = ++loadGeneration
         val headerSize = ((TOOLBAR_HEIGHT_DP - 12) * resources.displayMetrics.density).roundToInt()
         val headerEntry =
@@ -1019,15 +1213,15 @@ internal class FolderBrowserController(
                 )
             }
         val providerId = headerEntry?.ref?.providerId
-        showContainerIcon(null)
-        grid.removeAllViews()
-        val loading =
-            TextView(this).apply {
+        if (!keepListing) {
+            showContainerIcon(null)
+            grid.removeAllViews()
+            grid.addView(TextView(this).apply {
                 text = "Loading…"
                 setTextColor(Color.GRAY)
                 textSize = 14f
-            }
-        grid.addView(loading)
+            })
+        }
         Thread {
                 var phase = "resolve provider"
                 try {
@@ -1055,44 +1249,56 @@ internal class FolderBrowserController(
                         }
                     phase = "handle listing result"
                     when (val result = listing) {
-                        is ProviderResult.Success ->
+                        is ProviderResult.Success -> {
+                            val presentation = if (embedded) EmbeddedDirectoryLayout.read(
+                                result.value,
+                                runtime.provider::openRead,
+                            ) else null
+                            val workspaceLabels = if (sortWorkspaceByName) {
+                                readWorkspaceShortcutLabels(result.value)
+                            } else emptyMap()
                             onMain {
+                                applyListingWhenIdle {
                                     if (generation == loadGeneration) {
+                                        stripIcons = presentation?.visibleIcons
+                                        embeddedBackgroundAlpha = presentation?.backgroundAlpha
+                                        workspaceShortcutLabels = workspaceLabels
+                                        applyToolbarVisibility()
                                         listingReady = true
                                         currentListingComplete = !result.isLoading
                                         render(result.value, freshListing = true)
                                         restoreSelectionScrollPosition()
                                     }
                                 }
-                                .also {
-                                    com.infinifolder.ResourceIconSidecars.observe(
-                                        result.value,
-                                        uri,
-                                        complete = !result.isLoading,
-                                    )
-                                    // Resolve artwork off the UI thread; listing feedback remains
-                                    // immediate.
-                                    val entry =
-                                        ref?.let {
-                                            (runtime.provider.stat(it) as? ProviderResult.Success)
-                                                ?.value
-                                        }
-                                    val artwork =
-                                        entry?.let {
-                                            runCatching {
-                                                    iconResolver.resolve(
-                                                        it,
-                                                        ((TOOLBAR_HEIGHT_DP - 12) *
-                                                                resources.displayMetrics.density)
-                                                            .roundToInt(),
-                                                    )
-                                                }
-                                                .getOrNull()
-                                        }
-                                    onMain {
-                                        if (generation == loadGeneration) showContainerIcon(artwork)
-                                    }
+                            }
+                            com.infinifolder.ResourceIconSidecars.observe(
+                                result.value,
+                                uri,
+                                complete = !result.isLoading,
+                            )
+                            // Resolve artwork off the UI thread; listing feedback remains
+                            // immediate.
+                            val entry =
+                                ref?.let {
+                                    (runtime.provider.stat(it) as? ProviderResult.Success)
+                                        ?.value
                                 }
+                            val artwork =
+                                entry?.let {
+                                    runCatching {
+                                            iconResolver.resolve(
+                                                it,
+                                                ((TOOLBAR_HEIGHT_DP - 12) *
+                                                        resources.displayMetrics.density)
+                                                    .roundToInt(),
+                                            )
+                                        }
+                                        .getOrNull()
+                                }
+                            onMain {
+                                if (generation == loadGeneration) showContainerIcon(artwork)
+                            }
+                        }
                         is ProviderResult.Failure -> throw IOException(result.message, result.cause)
                         is ProviderResult.Unsupported ->
                             throw IOException("This location cannot be browsed")
@@ -1105,6 +1311,10 @@ internal class FolderBrowserController(
                     )
                     onMain {
                         if (generation == loadGeneration) {
+                            if (keepListing) {
+                                scroll.isRefreshing = false
+                                return@onMain
+                            }
                             val navigationRoot = selectionRootUri()
                             if (
                                 SelectionLocationFallback.shouldReturnToRoot(
@@ -1120,6 +1330,9 @@ internal class FolderBrowserController(
                                 show(navigationRoot, selectionRootName(), resetRoot = true)
                                 return@onMain
                             }
+                            stripIcons = null
+                            embeddedBackgroundAlpha = null
+                            applyToolbarVisibility()
                             scroll.isRefreshing = false
                             grid.removeAllViews()
                             grid.addView(
@@ -1782,6 +1995,20 @@ internal class FolderBrowserController(
         containerIcon.addView(view, android.widget.FrameLayout.LayoutParams(-1, -1))
     }
 
+    private fun readWorkspaceShortcutLabels(entries: List<ResourceEntry>): Map<ResourceRef, String> =
+        buildMap {
+            for (entry in entries) {
+                val metadata = entry.metadata
+                if (metadata.isHidden || metadata.isDirectory ||
+                    !ShortcutInfo.isShortcut(metadata.name, metadata.mimeType)
+                ) continue
+                val shortcut = iconResolver.shortcutInfo(entry) ?: continue
+                val label = shortcut.displayNameOverride?.takeIf(String::isNotBlank)
+                    ?: metadata.name.substringBeforeLast('.')
+                put(entry.ref, label)
+            }
+        }
+
     private fun render(entries: List<ResourceEntry>, freshListing: Boolean = false) {
         if (launcherDrag != null) return // Keep the native drag source attached.
         currentEntries = entries
@@ -1818,10 +2045,21 @@ internal class FolderBrowserController(
         scroll.isRefreshing = false
         largeEntrySurface = null
         grid.removeAllViews()
+        val stripStart = restoreStripX ?: strip.scrollX
+        restoreStripX = null
+        stripItems.removeAllViews()
         val density = resources.displayMetrics.density
+        val horizontal = stripIcons
+        val cardIconMode = horizontal != null || iconMode
+        val cardIconDp = if (horizontal != null) {
+            ((params.height / density).toInt() - 30).coerceIn(24, 48)
+        } else iconDp
         val columns =
-            if (iconMode) FileViewGrid.columns((params.width / density).roundToInt(), iconDp, viewMode == BrowserViewMode.STAGGERED) else 1
-        val staggered = viewMode == BrowserViewMode.STAGGERED
+            if (horizontal != null) {
+                val widthDp = (params.width / density).toInt()
+                maxOf(horizontal, widthDp / 72).coerceAtMost(maxOf(1, widthDp / 40))
+            } else if (iconMode) FileViewGrid.columns((params.width / density).roundToInt(), iconDp, viewMode == BrowserViewMode.STAGGERED) else 1
+        val staggered = horizontal == null && viewMode == BrowserViewMode.STAGGERED
         val staggeredLabelWidthPx =
             if (staggered) FileViewGrid.staggeredLabelWidthPx(params.width, columns, density) else 0
         val cellHeight = when {
@@ -1839,7 +2077,13 @@ internal class FolderBrowserController(
             if (embedded && sortByModified) true
             else preferences.getBoolean("sort_descending", !sortByName)
         val visibleRows =
-            if (selectionMode && current == com.infinifolder.storage.ContainerLinksProvider.ROOT)
+            if (handlesWorkspaceHold()) entries.filterNot { it.metadata.isHidden }
+                .sortedWith(compareBy<ResourceEntry, String>(String.CASE_INSENSITIVE_ORDER) {
+                    workspaceShortcutLabels[it.ref] ?: it.metadata.name
+                }.thenBy { it.metadata.name })
+            else if (horizontal != null) entries.filterNot { it.metadata.isHidden }
+                .sortedBy { it.metadata.name.lowercase(java.util.Locale.ROOT) }
+            else if (selectionMode && current == com.infinifolder.storage.ContainerLinksProvider.ROOT)
                 entries.filterNot { it.metadata.isHidden }
             else FileViewGrid.sortedEntries(entries, showHidden = false, sortKey, descending)
         // Virtual-root entries are navigation shortcuts (storage, network,
@@ -1854,19 +2098,20 @@ internal class FolderBrowserController(
                 visibleRows.filter(::isVisibleInFilteredSelection)
             else visibleRows
         val makeCard: (ResourceEntry) -> View = { entry ->
-            val card = FileEntryCard(this, entry, iconMode, iconDp, ThemeManager.activeTheme.isDark)
+            val card = FileEntryCard(this, entry, cardIconMode, cardIconDp, ThemeManager.activeTheme.isDark)
             val icon =
                 card.attachIcon(
-                    FileIconView.createDefault(this, entry, entry.metadata, iconMode, iconDp)
+                    FileIconView.createDefault(this, entry, entry.metadata, cardIconMode, cardIconDp)
                 )
+            val workspaceLabel = workspaceShortcutLabels[entry.ref]
             card.addLabels(
-                entry.metadata.name,
+                workspaceLabel ?: entry.metadata.name,
                 entry.metadata.isDirectory,
                 if (staggered) 0 else (cellWidth - 4 * density).roundToInt().coerceAtLeast(36),
                 "",
                 staggeredLabelWidthPx,
             )
-            val pixelSize = ((if (iconMode) iconDp else 44) * density).roundToInt()
+            val pixelSize = ((if (cardIconMode) cardIconDp else 44) * density).roundToInt()
             fun applyArtwork(resolved: ResourceIconResolver.Icon) {
                 icon.removeViewAt(0)
                 icon.tag = resolved
@@ -1879,7 +2124,7 @@ internal class FolderBrowserController(
                     }
                         ?: TextView(this).apply {
                             text = resolved.fallback
-                            textSize = (if (iconMode) iconDp else 44) * .72f
+                            textSize = (if (cardIconMode) cardIconDp else 44) * .72f
                             gravity = Gravity.CENTER
                             includeFontPadding = false
                         }
@@ -1888,7 +2133,7 @@ internal class FolderBrowserController(
                     0,
                     android.widget.FrameLayout.LayoutParams(-1, -1, Gravity.CENTER),
                 )
-                card.nameView.setFileName(resolved.label, resolved.directory)
+                card.nameView.setFileName(workspaceLabel ?: resolved.label, resolved.directory)
             }
             var authoritativeApplied = false
             pendingIcons.add(
@@ -1969,6 +2214,10 @@ internal class FolderBrowserController(
             val entryKey = entry.uri.toString()
             card.container.alpha = if (entryKey in selectedEntries) 0.58f else 1f
             card.container.setOnClickListener {
+                if (horizontal != null && openEmbeddedSelections) {
+                    openLinkedUri(entry.uri)
+                    return@setOnClickListener
+                }
                 if (
                     ArchiveNavigationPolicy.shouldToggleMultipleSelection(
                         selectionMode = selectionMode,
@@ -1982,12 +2231,16 @@ internal class FolderBrowserController(
                 else activate(entry)
             }
             card.container.setOnLongClickListener {
-                if (selectionMode) handleSelectionLongPress(entry, card.container)
+                if (LauncherFileDrags.attached && usesLauncherTouch()) true
+                else if (horizontal != null && openEmbeddedSelections) {
+                    parent?.let { launchInMain(it, inApp = true) }
+                    true
+                } else if (selectionMode) handleSelectionLongPress(entry, card.container)
                 else startLauncherDrag(dragItem)
             }
             var blankRowTouch = false
             card.container.setOnTouchListener { _, event ->
-                if (iconMode) {
+                if (cardIconMode) {
                     blankRowTouch = false
                     false
                 } else when (event.actionMasked) {
@@ -2004,6 +2257,27 @@ internal class FolderBrowserController(
                 }
             }
             card.container
+        }
+        if (horizontal != null) {
+            val alignment = if (rows.size <= columns) Gravity.CENTER_HORIZONTAL else Gravity.LEFT
+            stripItems.gravity = Gravity.CENTER_VERTICAL or alignment
+            rows.forEach { entry ->
+                stripItems.addView(makeCard(entry), LinearLayout.LayoutParams(cellWidth.coerceAtLeast(1), -2))
+            }
+            if (rows.isEmpty() && openEmbeddedSelections) {
+                stripItems.addView(android.widget.Button(this).apply {
+                    text = "Open folder in InfiniFolder"
+                    isAllCaps = false
+                    setOnClickListener { parent?.let { launchInMain(it, inApp = true) } }
+                })
+            }
+            strip.post {
+                if (iconGeneration == renderGeneration) {
+                    strip.scrollTo(stripStart, 0)
+                    loadVisibleIcons()
+                }
+            }
+            return
         }
         val table =
             if (rows.size > 48)
@@ -2074,8 +2348,87 @@ internal class FolderBrowserController(
         return hitsVisibleText(item.name) || hitsVisibleText(item.metadata)
     }
 
+    private fun usesLauncherTouch() = openEmbeddedSelections || (!embedded && !selectionMode)
+
+    private fun launcherSurface() = when {
+        !embedded -> LauncherFileDrags.FLOATING
+        handlesWorkspaceHold() -> LauncherFileDrags.PROGRAMS
+        else -> LauncherFileDrags.DOCK
+    }
+
+    private fun launcherItemAt(x: Float, y: Float, contentOnly: Boolean = false): DragItem? {
+        val rootLocation = IntArray(2)
+        val cardLocation = IntArray(2)
+        val visible = android.graphics.Rect()
+        root.getLocationOnScreen(rootLocation)
+        return dragItems.lastOrNull { item ->
+            item.card.getLocationOnScreen(cardLocation)
+            val localX = x + rootLocation[0] - cardLocation[0]
+            val localY = y + rootLocation[1] - cardLocation[1]
+            item.card.isShown && item.card.getLocalVisibleRect(visible) &&
+                visible.contains(localX.toInt(), localY.toInt()) &&
+                (!contentOnly || iconMode || stripIcons != null || isCardContentHit(item, localX, localY))
+        }
+    }
+
+    private fun launcherDragIcon(item: DragItem): Bitmap? = runCatching {
+        val artwork = (item.icon as? ViewGroup)?.getChildAt(0) ?: item.icon
+        val width = artwork.width
+        val height = artwork.height
+        if (width <= 0 || height <= 0) return null
+        val scale = minOf(1f, 120f / maxOf(width, height))
+        Bitmap.createBitmap((width * scale).roundToInt().coerceAtLeast(1),
+            (height * scale).roundToInt().coerceAtLeast(1), Bitmap.Config.ARGB_8888).also {
+            artwork.draw(Canvas(it).apply { scale(scale, scale) })
+        }
+    }.getOrNull()
+
+    fun floatingLauncherDropTarget(x: Float, y: Float): LauncherFileDrags.Target? {
+        if (embedded || selectionMode || launcherDrag != null || launcherTransferFlags != null || windowView?.isShown != true) return null
+        val origin = IntArray(2)
+        root.getLocationOnScreen(origin)
+        return launcherDropTarget(x - origin[0], y - origin[1])
+    }
+
+    fun embeddedLauncherDropTarget(surface: String, x: Float, y: Float): LauncherFileDrags.Target? =
+        if (embedded && openEmbeddedSelections && launcherSurface() == surface) launcherDropTarget(x, y) else null
+
+    private fun launcherDropTarget(x: Float, y: Float): LauncherFileDrags.Target? {
+        val directory = current ?: return null
+        if (windowView?.isShown != true || x < 0 || y < 0 || x >= root.width || y >= root.height) return null
+        val folder = if (listingReady) launcherItemAt(x, y)?.let { item ->
+            item.entry.takeIf { it.metadata.isDirectory ||
+                iconResolver.peekShortcut(it)?.targetIsDirectory == true }
+        } else null
+        return LauncherFileDrags.Target(directory, folder?.uri)
+    }
+
+    fun refreshLauncherFloating() {
+        if (!embedded && !selectionMode && windowView != null) refresh()
+    }
+
+    fun setLauncherTransferVisible(visible: Boolean) {
+        if (embedded || selectionMode || windowView == null) return
+        if (visible) {
+            if (launcherTransferFlags != null) return
+            launcherTransferFlags = params.flags
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+            root.visibility = View.INVISIBLE
+        } else {
+            params.flags = launcherTransferFlags ?: return
+            launcherTransferFlags = null
+            root.visibility = View.VISIBLE
+        }
+        runCatching { updateWindowLayout() }
+    }
+
+    private fun handlesWorkspaceHold(): Boolean =
+        openEmbeddedSelections && callerFileActions.any { it.id == WORKSPACE_EDIT_ACTION }
+
     private fun handleSelectionLongPress(entry: ResourceEntry, anchor: View): Boolean {
         if (!selectionMode) return false
+        if (handlesWorkspaceHold()) return true
         if (
             !selectionSaveMode &&
                 !selectionAllowMultiple &&
@@ -2138,8 +2491,13 @@ internal class FolderBrowserController(
         if (launcherDrag != null || windowView == null) return true
         var started = false
         try {
+            val home = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            val transferToDesktop = LauncherFileDrags.attached &&
+                packageManager.resolveActivity(home, PackageManager.MATCH_DEFAULT_ONLY)?.activityInfo?.packageName ==
+                    LaunchProgramsBroker.CALLER
             val manager = getSystemService(android.content.pm.ShortcutManager::class.java)
-            if (manager?.isRequestPinShortcutSupported != true) {
+            if (!transferToDesktop && manager?.isRequestPinShortcutSupported != true) {
                 Toast.makeText(
                         this,
                         "This launcher does not support pinned shortcuts",
@@ -2163,8 +2521,10 @@ internal class FolderBrowserController(
             // The artwork child excludes the card's transient pressed selector
             // and connection badges, which must not be baked into a launcher icon.
             val artwork = (item.icon as? android.view.ViewGroup)?.getChildAt(0) ?: item.icon
-            val shortcut = HomeShortcuts.createFromIcon(this, item.entry, artwork, label)
-            val drag = LauncherDrag(java.util.UUID.randomUUID().toString())
+            val shortcut = if (transferToDesktop) null else HomeShortcuts.createFromIcon(this, item.entry, artwork, label)
+            val token = if (transferToDesktop) DesktopTransferRequests.registerDrag(item.entry.uri)
+                else java.util.UUID.randomUUID().toString()
+            val drag = LauncherDrag(token)
             launcherDrag = drag
             val cancellation =
                 object : ResultReceiver(Handler(mainLooper)) {
@@ -2186,13 +2546,9 @@ internal class FolderBrowserController(
                         }
                     }
                 }
-            // Only an opaque, single-use token crosses the native drag surface;
-            // the resource URI and artwork travel in our private activity intent.
-            val clip =
-                ClipData(
-                    ClipDescription(label, arrayOf(HomeShortcutDragActivity.MIME_TYPE)),
-                    ClipData.Item(drag.token),
-                )
+            // The drag carries only a short-lived token. Folder retains the source URI.
+            val mime = if (transferToDesktop) DesktopTransferRequests.DRAG_MIME else HomeShortcutDragActivity.MIME_TYPE
+            val clip = ClipData(ClipDescription(label, arrayOf(mime)), ClipData.Item(drag.token))
             started =
                 item.icon.startDragAndDrop(
                     clip,
@@ -2209,16 +2565,9 @@ internal class FolderBrowserController(
             renderGeneration++
             pendingIcons.clear()
             saveWindowPlacement()
-            startActivities(
-                arrayOf(
-                    Intent(Intent.ACTION_MAIN)
-                        .addCategory(Intent.CATEGORY_HOME)
-                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    HomeShortcutDragActivity.intent(this, shortcut, drag.token, cancellation),
-                )
-            )
-            // Keep the source window attached for ACTION_DRAG_ENDED while Home
-            // receives the drag through the temporary transparent activity.
+            if (shortcut == null) startActivity(home)
+            else startActivities(arrayOf(home, HomeShortcutDragActivity.intent(this, shortcut, drag.token, cancellation)))
+            // Keep the source window attached for ACTION_DRAG_ENDED while Home receives the drop.
             root.alpha = 0f
             params.flags =
                 params.flags or
@@ -2281,12 +2630,13 @@ internal class FolderBrowserController(
      * Resolve links off the UI thread; SFTP and document providers may perform I/O in resolve().
      */
     private fun activateSelectionLink(entry: ResourceEntry) {
-        val generation = loadGeneration
+        val generation = if (openEmbeddedSelections) navigationGeneration else loadGeneration
         Thread {
                 val resolved =
                     com.infinifolder.storage.LinkResolver.resolve(runtime.provider, entry)
                 onMain {
-                    if (!selectionMode || windowView == null || generation != loadGeneration)
+                    val currentGeneration = if (openEmbeddedSelections) navigationGeneration else loadGeneration
+                    if (!selectionMode || windowView == null || generation != currentGeneration)
                         return@onMain
                     when (resolved) {
                         is ProviderResult.Success -> {
@@ -2421,6 +2771,10 @@ internal class FolderBrowserController(
     }
 
     private fun selectEntry(entry: ResourceEntry, actionId: String? = null) {
+        if (openEmbeddedSelections && actionId == null) {
+            openLinkedUri(entry.uri)
+            return
+        }
         val mime =
             com.infinifolder.mime.MimeRegistry.effective(
                 entry.metadata.name,
@@ -2475,7 +2829,7 @@ internal class FolderBrowserController(
             }
         selectionDoneView?.contentDescription =
             if (selectionSaveMode) "Save in this directory" else "Finish selecting files"
-        normalActionView?.visibility = if (selectionMode) View.GONE else View.VISIBLE
+        normalActionView?.visibility = if (selectionMode && !openEmbeddedSelections) View.GONE else View.VISIBLE
     }
 
     private fun completeNewFileSelection(directory: ResourceEntry) {
@@ -2925,6 +3279,10 @@ internal class FolderBrowserController(
     }
 
     private fun openLinkedUri(uri: Uri) {
+        if (openEmbeddedSelections) {
+            relayEmbeddedOpen(uri, edit = false)
+            return
+        }
         try {
             // Reuse Folder's dispatcher for web, apps, commands and arbitrary registered URIs.
             startActivity(
@@ -2944,7 +3302,67 @@ internal class FolderBrowserController(
         }
     }
 
+    private fun showCurrentFolderSearch() {
+        val location = current ?: return
+        if (runtime.provider.refForUri(location) == null) {
+            Toast.makeText(this, "This location cannot be searched", Toast.LENGTH_SHORT).show()
+            return
+        }
+        StorageSearchDialog.show(
+            context = this,
+            runtime = runtime,
+            rootUri = location,
+            iconResolver = iconResolver,
+            overlayWindow = !embedded,
+            embeddedHost = root.takeIf { embedded },
+            launcherDragSurface = launcherSurface().takeIf {
+                LauncherFileDrags.attached && (!embedded || openEmbeddedSelections)
+            },
+            onSearchVisibilityChanged = ::setSearchDialogVisible,
+            onOpen = { hit ->
+                val entry = hit.entry
+                when {
+                    selectionMode -> selectEntry(entry)
+                    entry.metadata.isDirectory -> show(entry.uri, entry.metadata.name)
+                    browseArchive(entry) { launchInMain(entry.uri) } -> Unit
+                    else -> launchInMain(entry.uri)
+                }
+            },
+            onMove = { hit -> requestSearchMove(hit) },
+        )
+    }
+
+    private fun requestSearchMove(hit: com.infinifolder.StorageSearchHit) {
+        val request = Intent(this, MainActivity::class.java)
+            .setAction(MainActivity.ACTION_MOVE_SEARCH_RESULT)
+            .setData(hit.entry.uri)
+            .putExtra(MainActivity.EXTRA_MOVE_SOURCE_PARENT, hit.parentUri.toString())
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        runCatching { startActivity(request) }
+            .onFailure { error ->
+                Toast.makeText(this, error.message ?: "Could not start moving this item", Toast.LENGTH_LONG).show()
+            }
+    }
+
+    private fun relayEmbeddedOpen(uri: Uri, edit: Boolean) {
+        finishSelection(
+            FileSelectionContract.RESULT_SELECTED,
+            Bundle().apply {
+                putString(FileSelectionContract.EXTRA_RESULT_URI, uri.toString())
+                putString(FileSelectionContract.EXTRA_RESULT_NAME, uri.lastPathSegment.orEmpty())
+                putString(
+                    FileSelectionContract.EXTRA_RESULT_MIME,
+                    if (edit) LaunchProgramsBroker.EDIT_DIRECTORY else "application/octet-stream",
+                )
+            },
+        )
+    }
+
     private fun launchInMain(uri: Uri, inApp: Boolean = false) {
+        if (openEmbeddedSelections) {
+            relayEmbeddedOpen(uri, edit = inApp)
+            return
+        }
         val launch =
             if (inApp)
                 Intent(this, MainActivity::class.java)
@@ -2992,6 +3410,13 @@ internal class FolderBrowserController(
         if (!embedded) saveWindowPlacement()
         // Invalidate work before detaching: removal can deliver focus callbacks.
         windowView = null
+        LauncherFileDrags.remove(this)
+        launcherTransferFlags = null
+        stopObservingLauncherDirectory()
+        launcherTouchActive = false
+        launcherTransferActive = false
+        deferredListing = null
+        navigationGeneration++
         loadGeneration++
         renderGeneration++
         pendingIcons.clear()
@@ -3018,6 +3443,24 @@ internal class FolderBrowserController(
     }
 
     /** Opaque to the gateway: only Folder interprets and validates this browser state. */
+    fun workspacePreview(directory: Uri): Bitmap? {
+        val view = windowView ?: return null
+        if (!handlesWorkspaceHold() || current != directory || view.width <= 0 || view.height <= 0) return null
+        val scale = minOf(1f, 384f / maxOf(view.width, view.height))
+        val width = (view.width * scale).roundToInt().coerceAtLeast(1)
+        val height = (view.height * scale).roundToInt().coerceAtLeast(1)
+        val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+        return try {
+            view.draw(Canvas(bitmap).apply {
+                scale(width.toFloat() / view.width, height.toFloat() / view.height)
+            })
+            bitmap
+        } catch (_: RuntimeException) {
+            bitmap.recycle()
+            null
+        }
+    }
+
     fun saveEmbeddedState(): Bundle =
         Bundle().apply {
             val start = selectionStartUri ?: return@apply
@@ -3030,6 +3473,7 @@ internal class FolderBrowserController(
                 ),
             )
             if (::scroll.isInitialized) putInt("scroll", scroll.scrollY)
+            if (stripIcons != null && ::strip.isInitialized) putInt("scrollX", strip.scrollX)
         }
 
     fun resize(width: Int, height: Int) {
@@ -3049,13 +3493,63 @@ internal class FolderBrowserController(
         return true
     }
 
+    private fun applyListingWhenIdle(action: () -> Unit) {
+        if (launcherTouchActive) {
+            deferredListing = action
+        } else {
+            deferredListing = null
+            action()
+        }
+    }
+
+    @Suppress("DEPRECATION") // This controller is shared with older floating clients.
+    private fun observeLauncherDirectory(uri: Uri) {
+        if (!openEmbeddedSelections || launcherObservedDirectory == uri) return
+        stopObservingLauncherDirectory()
+        val local = runtime.local
+        if (local.refForUri(uri) == null) return
+        val directory = runCatching { local.fileFor(uri) }.getOrNull() ?: return
+        val launchRoot = local.store.root.toPath().resolve("infini/launch")
+        if (!directory.toPath().startsWith(launchRoot) || !directory.isDirectory) return
+        val replaced = FileObserver.DELETE_SELF or FileObserver.MOVE_SELF
+        val events = FileObserver.CREATE or FileObserver.MOVED_TO or FileObserver.DELETE or
+            FileObserver.MOVED_FROM or FileObserver.CLOSE_WRITE or replaced
+        launcherObservedDirectory = uri
+        launcherObserver = object : FileObserver(directory.path, events) {
+            override fun onEvent(event: Int, path: String?) {
+                if (path?.startsWith(".") == true && path != ".folder.xml") return
+                launcherRefreshHandler.post {
+                    if (launcherObserver !== this || windowView == null) return@post
+                    if (event and replaced != 0) stopObservingLauncherDirectory()
+                    launcherRefreshHandler.removeCallbacks(refreshLauncherDirectory)
+                    launcherRefreshHandler.postDelayed(refreshLauncherDirectory, 200)
+                }
+            }
+        }.also { it.startWatching() }
+    }
+
+    private fun stopObservingLauncherDirectory() {
+        launcherObserver?.stopWatching()
+        launcherObserver = null
+        launcherObservedDirectory = null
+        launcherRefreshHandler.removeCallbacks(refreshLauncherDirectory)
+    }
+
     fun refresh() {
         current?.let { show(it, currentDisplayName) }
     }
 
-    /** Lets the floating window host route outside taps and focus loss through Folder's cleanup. */
+    /** Lets the floating host dismiss on outside taps and app switches, preserving transient UI. */
     fun dismissFromHost() {
+        if (embedded || searchDialogVisible || launcherTransferActive || launcherDrag != null ||
+            SystemClock.uptimeMillis() < suppressHostDismissUntil) return
         dismissWindow()
+    }
+
+    fun setSearchDialogVisible(visible: Boolean) {
+        if (searchDialogVisible == visible) return
+        searchDialogVisible = visible
+        if (!visible) suppressHostDismissUntil = SystemClock.uptimeMillis() + 600L
     }
 
     fun configure(
@@ -3073,7 +3567,20 @@ internal class FolderBrowserController(
     }
 
     private fun applyToolbarVisibility() {
-        toolbar?.visibility = if (viewModeToggle != null) View.VISIBLE else View.GONE
+        val horizontal = stripIcons != null
+        if (embedded) {
+            val themeBackground = ThemeManager.activeTheme.background
+            val alpha = embeddedBackgroundAlpha ?: LAUNCH_BACKGROUND_ALPHA.takeIf { openEmbeddedSelections }
+            val background = if (alpha == null) themeBackground else
+                (themeBackground and 0x00FFFFFF) or (alpha shl 24)
+            root.setBackgroundColor(background)
+            // The launcher toolbar shares the pane tint. Stacking two translucent
+            // backgrounds would darken the toolbar beyond the requested opacity.
+            toolbar?.background?.mutate()?.alpha = if (openEmbeddedSelections) 0 else alpha ?: 255
+        }
+        toolbar?.visibility = if (!horizontal && viewModeToggle != null) View.VISIBLE else View.GONE
+        if (::strip.isInitialized) strip.visibility = if (horizontal) View.VISIBLE else View.GONE
+        if (::scroll.isInitialized) scroll.visibility = if (horizontal) View.GONE else View.VISIBLE
         containerIcon.visibility = if (breadcrumbsEnabled) View.VISIBLE else View.GONE
         breadcrumbScroll.visibility = if (breadcrumbsEnabled) View.VISIBLE else View.GONE
         viewModeToggle?.visibility = View.VISIBLE

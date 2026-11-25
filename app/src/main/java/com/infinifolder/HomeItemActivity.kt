@@ -174,8 +174,11 @@ class HomeItemActivity : Activity(), com.infinifolder.viewer.StartupDispatcher {
 
     private fun openContainer(uri: Uri, displayName: String? = null) {
         if (Settings.canDrawOverlays(this)) {
-            DiagnosticLog.record("home.dispatch.overlay", "task=$taskId uri=$uri")
+            DiagnosticLog.record("home.dispatch.overlay", "task=$taskId root=$isTaskRoot uri=$uri")
             startService(FloatingContainerService.intent(this, uri, displayName))
+            // A dispatcher opened inside the main Folder task must background that task
+            // before finishing, otherwise its full browser is revealed under the overlay.
+            if (!isTaskRoot) moveTaskToBack(true)
             finish()
             overridePendingTransition(0, 0)
         } else {
@@ -192,6 +195,17 @@ class HomeItemActivity : Activity(), com.infinifolder.viewer.StartupDispatcher {
     }
     /** The resolved URL goes straight to its handler without constructing MainActivity. */
     private fun openExternal(uri: Uri) {
+        if (uri.scheme == "infinilaunch-shortcut" && uri.authority == "shortcut") {
+            val launch = Intent().setClassName("com.infinilaunch", "com.infinilaunch.HomeActivity")
+                .setAction("com.infinilaunch.action.OPEN_PINNED_SHORTCUT")
+            launch.data = uri
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            startActivity(launch)
+            DiagnosticLog.record("home.dispatch.pinned-shortcut", "scheme=${uri.scheme}")
+            finish()
+            overridePendingTransition(0, 0)
+            return
+        }
         val external = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
             startActivity(Intent(external).addCategory(Intent.CATEGORY_BROWSABLE))

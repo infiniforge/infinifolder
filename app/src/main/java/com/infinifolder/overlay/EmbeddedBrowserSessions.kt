@@ -3,6 +3,7 @@ package com.infinifolder.overlay
 import android.annotation.TargetApi
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.hardware.display.DisplayManager
 import android.net.Uri
 import android.os.*
@@ -18,6 +19,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.TimeoutException
 
 /** Folder-owned sessions. The caller receives this browser's actual interactive view surface. */
 @TargetApi(30)
@@ -57,6 +59,25 @@ internal class EmbeddedBrowserSessions(private val app: Context) {
             task.cancel(false)
             main.post { created.get()?.let(::close) }
             throw reportFailure(args, error)
+        }
+    }
+
+    fun workspacePreview(uid: Int, directory: Uri): Bundle {
+        val capture = FutureTask<Bitmap?> {
+            sessions.values.reversed().firstNotNullOfOrNull { session ->
+                if (session.uid == uid) session.browser.workspacePreview(directory) else null
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) capture.run() else main.post(capture)
+        val bitmap = try {
+            capture.get(350, TimeUnit.MILLISECONDS)
+        } catch (_: TimeoutException) {
+            capture.cancel(false)
+            null
+        }
+        return Bundle().apply {
+            putInt("version", 1)
+            putParcelable("preview", bitmap)
         }
     }
 
@@ -166,6 +187,7 @@ internal class EmbeddedBrowserSessions(private val app: Context) {
             FolderBrowserController(
                 context,
                 embedded = true,
+                openEmbeddedSelections = caller == com.infinifolder.LaunchProgramsBroker.CALLER,
                 attachView = { view, params ->
                     setupStep("view attachment") { host.setView(view, params.width, params.height) }
                 },

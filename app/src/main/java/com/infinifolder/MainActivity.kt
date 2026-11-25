@@ -132,7 +132,9 @@ import java.util.concurrent.Executors
 import org.json.JSONArray
 import org.json.JSONObject
 
-class MainActivity : Activity(), DebugDumpObserver {
+open class MainActivity : Activity(), DebugDumpObserver {
+    private val desktopTransferOnly: Boolean get() = this is DesktopTransferActivity
+    private var desktopTransferRequest: DesktopTransferRequests.Request? = null
     init {
         // This does not access Context: Android has not attached it yet.
         com.infinifolder.viewer.DebugTools.activityStarting(this)
@@ -207,6 +209,8 @@ class MainActivity : Activity(), DebugDumpObserver {
         const val NOTIFICATION_ID_MOUNTED_BLOCKED = 3001
         const val ACTION_HOME_ITEM = "com.infinifolder.action.OPEN_HOME_ITEM"
         const val ACTION_HOME_ITEM_IN_APP = "com.infinifolder.action.OPEN_HOME_ITEM_IN_APP"
+        const val ACTION_MOVE_SEARCH_RESULT = "com.infinifolder.action.MOVE_SEARCH_RESULT"
+        const val EXTRA_MOVE_SOURCE_PARENT = "com.infinifolder.extra.MOVE_SOURCE_PARENT"
 
         private var applicationStorage: StorageProvider? = null
         fun resourceRef(uri: Uri): ResourceRef = applicationStorage?.refForUri(uri)
@@ -352,6 +356,7 @@ class MainActivity : Activity(), DebugDumpObserver {
     private lateinit var createButton: TextView
     private lateinit var createLinkButton: TextView
     private lateinit var floatingModeButton: TextView
+    private lateinit var searchButton: TextView
     private lateinit var content: LinearLayout
     private lateinit var browserArea: LinearLayout
     private lateinit var fileScroll: PullToRefreshScrollView
@@ -656,6 +661,17 @@ class MainActivity : Activity(), DebugDumpObserver {
         pendingIconTargetUri = savedInstanceState?.getString("pending_icon_target_uri")?.let(Uri::parse)
         pendingIconTargetMime = savedInstanceState?.getString("pending_icon_target_mime")
         buildUi()
+        if (desktopTransferOnly) {
+            val request = DesktopTransferRequests.take(intent.getStringExtra(DesktopTransferRequests.TOKEN))
+            if (intent.action != DesktopTransferRequests.ACTION || request == null) {
+                finish()
+                return
+            }
+            desktopTransferRequest = request
+            if (request.destination == null) showHomeRoot()
+            startDesktopTransfer(request)
+            return
+        }
         if (savedInstanceState == null) io.execute {
             val copies = com.infinifolder.storage.SaveRecovery.pending(File(filesDir, "save_recovery"))
             val edits = com.infinifolder.storage.ExternalEdits(this).pendingChanges()
@@ -728,6 +744,12 @@ class MainActivity : Activity(), DebugDumpObserver {
         // A fresh browser launch also cancels older asynchronous resource opens.
         browserNavigationGeneration++
         if (launch == null) return
+        if (launch.action == ACTION_MOVE_SEARCH_RESULT) {
+            val uri = launch.data
+            if (uri == null) Toast.makeText(this, "The search result is unavailable", Toast.LENGTH_LONG).show()
+            else beginMoveSearchResult(uri, launch.getStringExtra(EXTRA_MOVE_SOURCE_PARENT)?.let(Uri::parse))
+            return
+        }
         val externalUri = externalResourceUri(launch)
         val hasExternalRequest = launch.action in setOf(Intent.ACTION_VIEW, Intent.ACTION_EDIT,
             Intent.ACTION_SEND, Intent.ACTION_SEND_MULTIPLE) && externalUri != null
@@ -808,6 +830,45 @@ class MainActivity : Activity(), DebugDumpObserver {
                 runOnUiThread {
                     if (!isFinishing && !isDestroyed && generation == browserNavigationGeneration)
                         Toast.makeText(this, error.message ?: "Could not open home-screen item", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
+    }
+
+    private fun startDesktopTransfer(request: DesktopTransferRequests.Request) {
+        io.execute {
+            val result = runCatching {
+                val ref = resourceRef(request.source)
+                when (val stat = provider.stat(ref)) {
+                    is ProviderResult.Success -> stat.value
+                    is ProviderResult.Failure -> throw java.io.IOException(stat.message, stat.cause)
+                    is ProviderResult.Unsupported -> throw java.io.IOException("This item is unavailable.")
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.onSuccess { entry ->
+                    val destination = request.destination
+                    if (destination != null) {
+                        val canMove = StorageActionPolicy.selection(StorageAction.MOVE, listOf(entry)).mayAttempt
+                        performBrowserDrop(BrowserDragPayload(listOf(entry), canMove, null, 0, null),
+                            destination, getPathDisplay(destination), copyOnly = !request.move)
+                    } else {
+                        val action = if (request.move) "Move" else "Copy"
+                        showFolderPicker("$action ${entry.metadata.name} to", request.workspace,
+                            blockedUri = request.workspace.takeIf { request.move }, forMove = request.move,
+                            transferSources = listOf(entry), onCanceled = ::finish
+                        ) { target, _ ->
+                            if (wouldDropIntoDraggedFolder(listOf(entry), target)) {
+                                Toast.makeText(this, "A folder cannot be transferred into itself or its subfolders.",
+                                    Toast.LENGTH_LONG).show()
+                                finish()
+                            } else startBatchTransfer(listOf(entry), request.move, target)
+                        }
+                    }
+                }.onFailure {
+                    Toast.makeText(this, it.message ?: "Cannot open this transfer.", Toast.LENGTH_LONG).show()
+                    finish()
                 }
             }
         }
@@ -1257,6 +1318,10 @@ class MainActivity : Activity(), DebugDumpObserver {
         createButton = button("＋", toolbarFg) { onCreateAction() }
         createLinkButton = button("🔗+", toolbarFg) { showCreateUriLinkDialog() }
         button("↻", toolbarFg) { refreshCurrentLocation() }
+        searchButton = button("🔍", toolbarFg) { showCurrentFolderSearch() }.apply {
+            contentDescription = "Search this folder"
+            tooltipText = contentDescription
+        }
         viewModeButton = button(viewModeGlyph(viewMode), toolbarFg) {
             setBrowserViewMode(viewMode.next())
             renderCurrentContents()
@@ -1700,6 +1765,7 @@ class MainActivity : Activity(), DebugDumpObserver {
         browserArea.addView(fileScrollContainer, LinearLayout.LayoutParams(0, -1, 1f))
         root.addView(browserArea, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(unhideOperationBar, LinearLayout.LayoutParams(-1, -2))
+        if (desktopTransferOnly) root.visibility = View.INVISIBLE
         setContentView(root)
         root.requestApplyInsets()
         root.setOnDragListener { host, event ->
@@ -1733,7 +1799,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                                 "browser.drag.tree-ended-fallback",
                                 "node=${fallbackHit.second.key} name=${fallbackHit.second.name} items=${finishedPayload.entries.size}"
                             )
-                            dispatchTreeDrop(fallbackHit.second, finishedPayload)
+                            dispatchTreeDrop(fallbackHit.second, finishedPayload, fallbackHit.first)
                         } else if (lastPosition?.let { isInsideTreeViewport(it.first, it.second) } == true) {
                             com.infinifolder.storage.DiagnosticLog.record(
                                 "browser.drag.tree-ended-fallback-rejected",
@@ -1783,6 +1849,10 @@ class MainActivity : Activity(), DebugDumpObserver {
     private fun updateCreateAction() {
         if (!::createButton.isInitialized) return
         updateFloatingModeAction()
+        if (::searchButton.isInitialized) {
+            searchButton.isEnabled = !homeMode && current != null
+            searchButton.alpha = if (searchButton.isEnabled) 1f else .4f
+        }
         val inArchive = current?.let { ArchiveUri.isArchiveUri(it) && !archiveProvider.cachedWritable(it) } ?: false
         val inApps = current?.let { AppsUri.isAppsUri(it) } ?: false
         val inPrivateDownloads = current?.scheme in setOf(com.infinifolder.storage.PartialDownloadsProvider.SCHEME,
@@ -1811,10 +1881,84 @@ class MainActivity : Activity(), DebugDumpObserver {
             } else {
                 startActivity(HomeItemActivity.intent(this, location).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             }
-            moveTaskToBack(true)
+            // The floating browser is now the visible Folder surface. Remove this full-screen
+            // activity so its contents do not show through around the overlay window.
+            finish()
+            overridePendingTransition(0, 0)
         } catch (error: Exception) {
             com.infinifolder.storage.DiagnosticLog.record("browser.floating.failed", error = error)
             Toast.makeText(this, error.message ?: "Cannot open floating window", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun showCurrentFolderSearch() {
+        if (selectionMode) {
+            Toast.makeText(this, "Finish selection mode before searching", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val location = current?.takeUnless { homeMode } ?: return
+        val runtime = StorageRuntime.get(this)
+        if (runtime.provider.refForUri(location) == null) {
+            Toast.makeText(this, "This location cannot be searched", Toast.LENGTH_SHORT).show()
+            return
+        }
+        StorageSearchDialog.show(
+            context = this,
+            runtime = runtime,
+            rootUri = location,
+            iconResolver = resourceIconResolver,
+            onOpen = { hit ->
+                val entry = hit.entry
+                if (entry.metadata.isDirectory) {
+                    navigate(entry.uri, displayName = entry.metadata.name)
+                } else {
+                    if (current != hit.parentUri) {
+                        val parentName = hit.parentPath.substringAfterLast('/').substringAfterLast('!')
+                            .ifBlank { "Search result folder" }
+                        navigate(hit.parentUri, displayName = parentName)
+                    }
+                    open(entry)
+                }
+            },
+            onMove = { hit ->
+                val parentName = hit.parentPath.substringAfterLast('/').substringAfterLast('!')
+                    .ifBlank { "Search result folder" }
+                if (current != hit.parentUri) navigate(hit.parentUri, displayName = parentName)
+                if (StorageActionPolicy.action(StorageAction.MOVE, hit.entry.metadata, null).mayAttempt)
+                    showDestinationPicker(hit.entry, move = true)
+                else Toast.makeText(this, "This item cannot be moved from its current location", Toast.LENGTH_LONG).show()
+            },
+        )
+    }
+
+    private fun beginMoveSearchResult(uri: Uri, parentUri: Uri?) {
+        val ref = provider.refForUri(uri) ?: run {
+            Toast.makeText(this, "The search result is no longer available", Toast.LENGTH_LONG).show()
+            return
+        }
+        io.execute {
+            val result = provider.stat(ref)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                when (result) {
+                    is ProviderResult.Success -> {
+                        val entry = result.value
+                        if (!StorageActionPolicy.action(StorageAction.MOVE, entry.metadata, null).mayAttempt) {
+                            Toast.makeText(this, "This item cannot be moved from its current location", Toast.LENGTH_LONG).show()
+                            return@runOnUiThread
+                        }
+                        parentUri?.takeIf { current != it }?.let { parent ->
+                            val parentName = parent.lastPathSegment?.substringAfterLast('!')?.ifBlank { null }
+                                ?: "Search result folder"
+                            navigate(parent, displayName = parentName)
+                        }
+                        revealBrowserAfterExternalLaunch()
+                        showDestinationPicker(entry, move = true)
+                    }
+                    is ProviderResult.Failure -> Toast.makeText(this, result.message, Toast.LENGTH_LONG).show()
+                    is ProviderResult.Unsupported -> Toast.makeText(this, "This item is no longer available", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
@@ -1842,7 +1986,7 @@ class MainActivity : Activity(), DebugDumpObserver {
         }
     }
 
-    private fun notifyMountedPartitionBlocked(targetName: String, reason: String) {
+    private fun notifyMountedPartitionBlocked(targetName: String, reason: String, onDismiss: () -> Unit = {}) {
         initSafetyNotificationChannel()
         try {
             val nm = getSystemService(NOTIFICATION_SERVICE) as? NotificationManager
@@ -1868,6 +2012,7 @@ class MainActivity : Activity(), DebugDumpObserver {
             .setMessage("The partition or disk image '$targetName' is currently mounted or in active use ($reason).\n\nWriting directly to a mounted filesystem can cause severe filesystem corruption and data loss.\n\nPlease unmount the partition or stop the virtual machine before making modifications.")
             .setIcon(android.R.drawable.ic_dialog_alert)
             .setPositiveButton("OK", null)
+            .setOnDismissListener { onDismiss() }
             .show()
     }
 
@@ -7938,14 +8083,54 @@ class MainActivity : Activity(), DebugDumpObserver {
         }
     }
 
-    private fun handleTreeDrop(node: TreeNode, payload: BrowserDragPayload) {
+    private fun handleTreeDrop(node: TreeNode, payload: BrowserDragPayload, targetView: View? = null) {
         val destination = node.uri ?: return
         if (node.needsAccessBadge || isCreateDirectoryNode(node) || AppsUri.isAppsUri(destination) || AppsUri.isCategoryUri(destination)) return
-        performBrowserDrop(payload, destination, node.name)
+        performBrowserDrop(payload, destination, node.name, targetView = targetView)
     }
 
     private fun sameResourceUri(first: Uri, second: Uri): Boolean =
         runCatching { sourceIdentity(first) == sourceIdentity(second) }.getOrDefault(first == second)
+
+    private fun invalidateDirectoryIcon(uri: Uri?) {
+        if (uri == null) return
+        directoryIconCache.remove("tree:$uri")
+        runCatching { resourceRef(uri) }.getOrNull()?.let { ref ->
+            val key = "${ref.providerId}:${ref.documentId}"
+            directoryIconCache.remove(key)
+            thumbnailCache.snapshot().keys.filter { it.startsWith("dir-icon:$key:") }.forEach(thumbnailCache::remove)
+        }
+        ResourceIconSidecars.invalidateDirectory(uri)
+        if (ArchiveUri.isArchiveUri(uri) && ArchiveUri.getEntryPath(uri).isEmpty()) {
+            ArchiveUri.getSourceUri(uri)?.let { sourceUri ->
+                directoryIconCache.remove("tree:$sourceUri")
+                runCatching { resourceRef(sourceUri) }.getOrNull()?.let { ref ->
+                    val key = "${ref.providerId}:${ref.documentId}"
+                    directoryIconCache.remove(key)
+                    thumbnailCache.snapshot().keys.filter { it.startsWith("dir-icon:$key:") }.forEach(thumbnailCache::remove)
+                }
+                ResourceIconSidecars.invalidateDirectory(sourceUri)
+            }
+        }
+    }
+
+    private fun findVisibleDirectoryView(uri: Uri): View? {
+        dragContainerCards.entries.firstOrNull { (view, entry) ->
+            view.isAttachedToWindow && view.isShown && sameResourceUri(entry.uri, uri)
+        }?.let { return it.key }
+        if (!::treeContent.isInitialized) return null
+        fun findNode(nodes: List<TreeNode>): TreeNode? {
+            for (node in nodes) {
+                if (node.uri?.let { sameResourceUri(it, uri) } == true) return node
+                findNode(node.children)?.let { return it }
+            }
+            return null
+        }
+        val key = findNode(treeRoots)?.key ?: return null
+        return (0 until treeContent.childCount).asSequence()
+            .map(treeContent::getChildAt)
+            .firstOrNull { it.isAttachedToWindow && it.isShown && it.tag == key }
+    }
 
     private fun queueDragSelfDropMenu(payload: BrowserDragPayload, selfEntry: ResourceEntry): Boolean {
         if (activeDragDropHandled) return true
@@ -7968,10 +8153,10 @@ class MainActivity : Activity(), DebugDumpObserver {
             )
             return false
         }
-        return dispatchTreeDrop(hit.second, payload)
+        return dispatchTreeDrop(hit.second, payload, hit.first)
     }
 
-    private fun dispatchTreeDrop(node: TreeNode, payload: BrowserDragPayload): Boolean {
+    private fun dispatchTreeDrop(node: TreeNode, payload: BrowserDragPayload, targetView: View? = null): Boolean {
         if (activeDragDropHandled) return true
         if (pinBoard.isRoot(node.uri)) {
             activeDragDropHandled = true
@@ -7997,7 +8182,7 @@ class MainActivity : Activity(), DebugDumpObserver {
         com.infinifolder.storage.DiagnosticLog.record(
             "browser.drag.tree-drop", "node=${node.key} name=${node.name} items=${payload.entries.size}"
         )
-        handleTreeDrop(node, payload)
+        handleTreeDrop(node, payload, targetView)
         return true
     }
 
@@ -8160,7 +8345,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                 }
                 setDragHoveredTreeTarget(null)
                 cancelTreeNodeExpandHover()
-                return dispatchTreeDrop(hit.second, payload ?: return false)
+                return dispatchTreeDrop(hit.second, payload ?: return false, hit.first)
             }
             android.view.DragEvent.ACTION_DRAG_ENDED -> {
                 setDragHoveredTreeTarget(null)
@@ -8283,10 +8468,11 @@ class MainActivity : Activity(), DebugDumpObserver {
     }
 
     private fun performBrowserDrop(payload: BrowserDragPayload, destination: Uri, targetName: String,
-        copyOnly: Boolean = false) {
+        copyOnly: Boolean = false, targetView: View? = null) {
         if (!copyOnly && pinBoard.isRoot(destination)) { addPinBoardLinks(payload.entries); return }
         if (wouldDropIntoDraggedFolder(payload.entries, destination)) {
             Toast.makeText(this, "A folder cannot be dropped into itself or one of its subfolders", Toast.LENGTH_LONG).show()
+            if (desktopTransferOnly) finish()
             return
         }
         io.execute {
@@ -8312,11 +8498,18 @@ class MainActivity : Activity(), DebugDumpObserver {
                     startBatchTransfer(payload.entries, move, destination,
                         refreshLocationAfterTransfer = payload.sourceDirectory,
                         restoreScrollYAfterTransfer = payload.sourceScrollY,
-                        refreshLocationDisplayName = payload.sourceDisplayName)
-                    Toast.makeText(this, if (move) "Moving to $targetName" else "Copying to $targetName", Toast.LENGTH_SHORT).show()
+                        refreshLocationDisplayName = payload.sourceDisplayName,
+                        moveTargetView = targetView)
+                    if (!desktopTransferOnly) {
+                        Toast.makeText(this, if (move) "Moving to $targetName" else "Copying to $targetName", Toast.LENGTH_SHORT).show()
+                    }
                 }
             } catch (error: Exception) {
-                runOnUiThread { if (!isFinishing && !isDestroyed) Toast.makeText(this, error.message ?: "Cannot drop here", Toast.LENGTH_LONG).show() }
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    Toast.makeText(this, error.message ?: "Cannot drop here", Toast.LENGTH_LONG).show()
+                    if (desktopTransferOnly) finish()
+                }
             }
         }
     }
@@ -9198,10 +9391,10 @@ class MainActivity : Activity(), DebugDumpObserver {
         if (activeDragDropHandled) return true
         val position = dragEventScreenPosition(view, event)
         val hit = dragCardAtScreen(position.first, position.second) ?: return false
-        return dispatchEntryDrop(hit.second, payload)
+        return dispatchEntryDrop(hit.second, payload, hit.first)
     }
 
-    private fun dispatchEntryDrop(entry: ResourceEntry, payload: BrowserDragPayload): Boolean {
+    private fun dispatchEntryDrop(entry: ResourceEntry, payload: BrowserDragPayload, targetView: View? = null): Boolean {
         cancelDragContainerHover()
         if (activeDragDropHandled) return true
         if (pinBoard.isRoot(current) && !isPinBoardReorder(payload)) {
@@ -9217,7 +9410,7 @@ class MainActivity : Activity(), DebugDumpObserver {
         payload.entries.firstOrNull { sameResourceUri(it.uri, entry.uri) }?.let { return queueDragSelfDropMenu(payload, it) }
         val destination = entryDropDestination(entry)
         activeDragDropHandled = true
-        if (destination != null) performBrowserDrop(payload, destination, entry.metadata.name)
+        if (destination != null) performBrowserDrop(payload, destination, entry.metadata.name, targetView = targetView)
         else io.execute {
             try {
                 val parentRef = when (val result = provider.parent(entry.ref)) {
@@ -9275,7 +9468,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                     if (enabled && payload != null) {
                         if (!asGrid && !isEntryContentHit(view, entry, event.x, event.y))
                             dispatchFilePaneDropAtScreen(view, event)
-                        else dispatchEntryDrop(entry, payload)
+                        else dispatchEntryDrop(entry, payload, view)
                     }
                     enabled
                 }
@@ -9388,7 +9581,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                         com.infinifolder.storage.DiagnosticLog.record(
                             "browser.drag.tree-row-drop", "key=${node.key} name=${node.name} items=${payload.entries.size}"
                         )
-                        dispatchTreeDrop(node, payload)
+                        dispatchTreeDrop(node, payload, row)
                     } else enabled
                 }
                 android.view.DragEvent.ACTION_DRAG_ENDED -> {
@@ -9927,7 +10120,12 @@ class MainActivity : Activity(), DebugDumpObserver {
         node.expanded = true
         loadTreeChildren(node, rerender)
     }
-    private fun loadTreeChildren(node: TreeNode, rerender: () -> Unit, attempt: Int = 0) {
+    private fun loadTreeChildren(
+        node: TreeNode,
+        rerender: () -> Unit,
+        attempt: Int = 0,
+        onLoaded: (() -> Unit)? = null
+    ) {
         val uri = node.uri ?: return
         val request = ++node.loadId
         node.loading = true; rerender()
@@ -9989,7 +10187,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                                 node.loading = true
                                 root.postDelayed({
                                     if (!isDestroyed && node.expanded && node.loadId == request && findTreeRoute(treeRoots, node) != null) {
-                                        loadTreeChildren(node, rerender, attempt + 1)
+                                        loadTreeChildren(node, rerender, attempt + 1, onLoaded)
                                     }
                                 }, 1000)
                             } else status.text = "This storage provider is still loading. Collapse and expand to retry."
@@ -10012,13 +10210,16 @@ class MainActivity : Activity(), DebugDumpObserver {
                     is ProviderResult.Unsupported -> Unit
                 }
                 rerender()
+                if (onLoaded != null && (result !is ProviderResult.Success || !result.isLoading || attempt >= 8)) {
+                    onLoaded()
+                }
                 expandedChildrenToRefresh.forEach { child -> loadTreeChildren(child, rerender) }
             }
         }
     }
 
-    private fun refreshTreeAfterTransfer(destination: Uri) {
-        if (destination == ContainerLinksProvider.ROOT) { refreshRootContainerLinks(); return }
+    private fun refreshTreeAfterTransfer(destination: Uri, onRefreshed: () -> Unit = {}) {
+        if (destination == ContainerLinksProvider.ROOT) { refreshRootContainerLinks(); onRefreshed(); return }
         val destinationIdentity = sourceIdentity(destination)
         fun find(nodes: List<TreeNode>): TreeNode? {
             nodes.forEach { node ->
@@ -10033,13 +10234,14 @@ class MainActivity : Activity(), DebugDumpObserver {
                 "browser.tree.refresh-after-transfer-skipped",
                 "reason=${if (destinationNode == null) "destination-not-in-tree" else "not-expandable-or-needs-access"}"
             )
+            onRefreshed()
             return
         }
         destinationNode.expanded = true
         com.infinifolder.storage.DiagnosticLog.record(
             "browser.tree.refresh-after-transfer", "name=${destinationNode.name} uri=$destination"
         )
-        loadTreeChildren(destinationNode, ::renderTree)
+        loadTreeChildren(destinationNode, ::renderTree, onLoaded = onRefreshed)
     }
     private fun openTreeNode(target: TreeNode) {
         if (target.key == "virtual-root" || target.uri == ContainerLinksProvider.ROOT) { showHomeRoot(); return }
@@ -11422,9 +11624,9 @@ class MainActivity : Activity(), DebugDumpObserver {
         val hideBtn = Button(context, null, android.R.attr.borderlessButtonStyle).apply {
             layoutParams = LinearLayout.LayoutParams(0, -2, 1f)
             maxLines = 1
-            text = "Activity"
+            text = if (desktopTransferOnly) "Close" else "Activity"
             setTextColor(setTextColorForTheme())
-            setOnClickListener { showOperations() }
+            setOnClickListener { if (desktopTransferOnly) finish() else showOperations() }
         }
 
         progressHideButton = hideBtn
@@ -11551,6 +11753,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                 isOperationWindowHidden = true
             }
             updateOperationVisibilityUi()
+            if (desktopTransferOnly) finish()
         }
         currentProgressDialog = dialog
         dialog.show()
@@ -11603,9 +11806,11 @@ class MainActivity : Activity(), DebugDumpObserver {
             when (op.state) {
                 OperationState.COMPLETE -> {
                     if (firstTerminalUpdate) {
-                    directoryIconCache.evictAll()
-                    refreshInternalSharedTree()
-                    if (homeMode && homePage == "root") showHomeRoot() else current?.let { load(it) }
+                        (op.restartTransfer?.destination ?: op.destination)?.let { destination ->
+                            runCatching { Uri.parse(destination) }.getOrNull()?.let(::invalidateDirectoryIcon)
+                        }
+                        refreshInternalSharedTree()
+                        if (homeMode && homePage == "root") showHomeRoot() else current?.let { load(it) }
                     }
                 }
                 OperationState.CANCELLED -> {
@@ -11709,7 +11914,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                 text = "Remove"
                 isEnabled = op.canRemoveFromHistory
             }
-            progressHideButton?.text = "Activity"
+            progressHideButton?.text = if (desktopTransferOnly) "Close" else "Activity"
             when (op.state) {
                 OperationState.COMPLETE -> {
                     progressTitleView?.text = "${op.label} complete"
@@ -11741,7 +11946,7 @@ class MainActivity : Activity(), DebugDumpObserver {
             progressCancelButton?.visibility = if (op.undoableTransfer) View.GONE else View.VISIBLE
             progressCancelButton?.isEnabled = op.id !in stoppingOperations && !op.cancellationRequested && !op.cancellationCommitted
             progressCancelButton?.text = if (op.id in stoppingOperations) "Stopping…" else op.stopActionLabel
-            progressHideButton?.text = "Activity"
+            progressHideButton?.text = if (desktopTransferOnly) "Close" else "Activity"
         }
     }
 
@@ -13364,7 +13569,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                             out.flush()
                         }
                         runOnUiThread {
-                            directoryIconCache.evictAll()
+                            invalidateDirectoryIcon(destDirUri)
                             refreshInternalSharedTree()
                             current?.let { load(it) }
                             Toast.makeText(this@MainActivity, "Created $fileName", Toast.LENGTH_SHORT).show()
@@ -13430,7 +13635,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                             }
                         }
                         runOnUiThread {
-                            directoryIconCache.evictAll()
+                            invalidateDirectoryIcon(destDirUri)
                             refreshInternalSharedTree()
                             current?.let { load(it) }
                             Toast.makeText(this@MainActivity, "Saved $fileName", Toast.LENGTH_SHORT).show()
@@ -13640,11 +13845,7 @@ class MainActivity : Activity(), DebugDumpObserver {
 
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    directoryIconCache.evictAll()
-                    ResourceIconSidecars.clearDirectories()
-                    ResourceArtworkCache.clearMemory()
-                    thumbnailCache.evictAll()
-                    failedThumbnails.evictAll()
+                    invalidateDirectoryIcon(folderUri)
                     directoryIconCache.put(dirKey, createdUriStr)
                     directoryIconCache.put("tree:$folderUri", createdUriStr)
                     if (previewBmp != null) {
@@ -14061,7 +14262,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                 }
                 shortcutCache.put(createRes.value.uri.toString(), shortcut)
                 runOnUiThread {
-                    directoryIconCache.evictAll()
+                    invalidateDirectoryIcon(folderUri)
                     refreshInternalSharedTree()
                     current?.let { load(it) }
                     Toast.makeText(this, "Shortcut created: $cleanName", Toast.LENGTH_SHORT).show()
@@ -14276,6 +14477,7 @@ class MainActivity : Activity(), DebugDumpObserver {
         requireWritable: Boolean = true,
         rememberSelection: Boolean = true,
         transferSources: List<ResourceEntry> = emptyList(),
+        onCanceled: () -> Unit = {},
         onFolderSelected: (Uri, String) -> Unit
     ) {
         val context = dialogContext()
@@ -14494,28 +14696,37 @@ class MainActivity : Activity(), DebugDumpObserver {
             updateSelectButtonState()
             if (dialog.isShowing) renderPickerTree()
         }
+        var accepted = false
         dialog.setOnDismissListener {
             pickerClosed = true
             activePickerRerender = null
+            if (!accepted) onCanceled()
         }
 
         dialog.setOnShowListener {
             activePickerRerender = { if (dialog.isShowing) renderPickerTree() }
             dialog.getButton(android.app.AlertDialog.BUTTON_NEUTRAL).setOnClickListener {
-                val locations = commonLocations.list()
-                if (locations.isEmpty()) {
-                    dialogBuilder().setTitle("Common locations")
-                        .setMessage("No saved folders yet. Choose destinations to remember them, or add folders in Settings → Common locations.")
-                        .setPositiveButton("OK", null).show()
-                } else dialogBuilder().setTitle("Common locations")
-                    .setItems(locations.map { it.label }.toTypedArray()) { _, index ->
-                        val location = locations[index]
-                        selected = Uri.parse(location.uri)
-                        selectedPath = location.label
-                        revealCurrentSelection()
-                        updateSelectButtonState()
-                        renderPickerTree()
-                    }.setNegativeButton("Cancel", null).show()
+                val remembered = commonLocations.list().map { it.label to Uri.parse(it.uri) }
+                io.execute {
+                    val desktops = readDesktopLocations()
+                    runOnUiThread {
+                        if (!dialog.isShowing || isFinishing || isDestroyed) return@runOnUiThread
+                        val locations = (desktops + remembered).distinctBy { it.second }
+                        if (locations.isEmpty()) {
+                            dialogBuilder().setTitle("Common locations")
+                                .setMessage("No saved folders yet. Choose destinations to remember them, or add folders in Settings → Common locations.")
+                                .setPositiveButton("OK", null).show()
+                        } else dialogBuilder().setTitle("Common locations")
+                            .setItems(locations.map { it.first }.toTypedArray()) { _, index ->
+                                val (label, uri) = locations[index]
+                                selected = uri
+                                selectedPath = label
+                                revealCurrentSelection()
+                                updateSelectButtonState()
+                                renderPickerTree()
+                            }.setNegativeButton("Cancel", null).show()
+                    }
+                }
             }
             val selectBtn = dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE)
             updateSelectButtonState()
@@ -14526,6 +14737,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                     if (rememberSelection && requireWritable)
                         shared.edit().putString("last_chosen_destination", destination.toString()).apply()
                     if (rememberSelection) commonLocations.remember(destination, selectedPath)
+                    accepted = true
                     dialog.dismiss()
                     onFolderSelected(destination, selectedPath)
                 }
@@ -14534,6 +14746,31 @@ class MainActivity : Activity(), DebugDumpObserver {
             renderPickerTree()
         }
         dialog.show()
+    }
+
+    private fun readDesktopLocations(): List<Pair<String, Uri>> {
+        if (!localProvider.hasAccess()) return emptyList()
+        val root = localProvider.store.root.resolve("infini/desktop").toPath()
+        val noFollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
+        if (!java.nio.file.Files.isDirectory(root, noFollow)) return emptyList()
+
+        fun directories(parent: java.nio.file.Path) = java.nio.file.Files.newDirectoryStream(parent).use { entries ->
+            entries.filter { !it.fileName.toString().startsWith('.') && java.nio.file.Files.isDirectory(it, noFollow) }
+                .sortedBy { it.fileName.toString().lowercase(Locale.ROOT) }
+        }
+
+        return runCatching {
+            if (root.toRealPath() != root) return emptyList()
+            buildList {
+                for (workspace in directories(root)) {
+                    val label = "Desktop / ${workspace.fileName}"
+                    add(label to localProvider.uriFor(workspace.toFile()))
+                    for (folder in runCatching { directories(workspace) }.getOrDefault(emptyList())) {
+                        add("$label / ${folder.fileName}" to localProvider.uriFor(folder.toFile()))
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
     }
 
     private fun promptCreateDirectoryInPicker(
@@ -14648,18 +14885,21 @@ class MainActivity : Activity(), DebugDumpObserver {
         refreshLocationDisplayName: String? = null,
         recoveryConfirmed: Boolean = false,
         partialRecovery: Boolean = false,
-        transferConfirmed: Boolean = false
+        transferConfirmed: Boolean = false,
+        moveTargetView: View? = null
     ) {
         val recovering = try { entries.any { it.metadata.recoveryNote != null || provider.recoverySource(it.ref) != null } }
             catch (e: Exception) {
                 dialogBuilder().setTitle("Cannot prepare recovery").setMessage(e.message ?: "Recovery source is unavailable")
-                    .setPositiveButton("OK", null).show()
+                    .setPositiveButton("OK", null)
+                    .setOnDismissListener { if (desktopTransferOnly) finish() }.show()
                 return
             }
         if (recovering && move) {
             dialogBuilder().setTitle("Recovery requires copying")
                 .setMessage("Deleted-file candidates can only be recovered by copying to another location.")
-                .setPositiveButton("OK", null).show()
+                .setPositiveButton("OK", null)
+                .setOnDismissListener { if (desktopTransferOnly) finish() }.show()
             return
         }
         if (recovering && !createLinks && !recoveryConfirmed) {
@@ -14673,11 +14913,13 @@ class MainActivity : Activity(), DebugDumpObserver {
                     .setNegativeButton("Cancel", null)
                     .setNeutralButton("Skip unreadable files") { _, _ ->
                         startBatchTransfer(entries, move, destination, createLinks, refreshLocationAfterTransfer,
-                            restoreScrollYAfterTransfer, refreshLocationDisplayName, recoveryConfirmed = true)
+                            restoreScrollYAfterTransfer, refreshLocationDisplayName, recoveryConfirmed = true,
+                        moveTargetView = moveTargetView)
                     }
                     .setPositiveButton("Recover partial copies") { _, _ ->
                         startBatchTransfer(entries, move, destination, createLinks, refreshLocationAfterTransfer,
-                            restoreScrollYAfterTransfer, refreshLocationDisplayName, recoveryConfirmed = true, partialRecovery = true)
+                            restoreScrollYAfterTransfer, refreshLocationDisplayName, recoveryConfirmed = true,
+                        partialRecovery = true, moveTargetView = moveTargetView)
                     }.show()
                 return
             }
@@ -14686,14 +14928,17 @@ class MainActivity : Activity(), DebugDumpObserver {
                 .setNegativeButton("Cancel", null)
                 .setPositiveButton("Recover copy") { _, _ ->
                     startBatchTransfer(entries, move, destination, createLinks, refreshLocationAfterTransfer,
-                        restoreScrollYAfterTransfer, refreshLocationDisplayName, recoveryConfirmed = true, partialRecovery = partialRecovery)
+                        restoreScrollYAfterTransfer, refreshLocationDisplayName, recoveryConfirmed = true,
+                        partialRecovery = partialRecovery, moveTargetView = moveTargetView)
                 }.show()
             return
         }
         if (ArchiveUri.isArchiveUri(destination)) {
             val mountCheck = archiveProvider.checkMounted(destination)
             if (mountCheck?.isMounted == true) {
-                notifyMountedPartitionBlocked(displayNameFor(destination) ?: "Archive destination", mountCheck.reason)
+                notifyMountedPartitionBlocked(displayNameFor(destination) ?: "Archive destination", mountCheck.reason) {
+                    if (desktopTransferOnly) finish()
+                }
                 return
             }
         }
@@ -14703,7 +14948,9 @@ class MainActivity : Activity(), DebugDumpObserver {
             }
             if (mountedSource != null) {
                 val mountCheck = archiveProvider.checkMounted(mountedSource.uri)!!
-                notifyMountedPartitionBlocked(mountedSource.metadata.name, mountCheck.reason)
+                notifyMountedPartitionBlocked(mountedSource.metadata.name, mountCheck.reason) {
+                    if (desktopTransferOnly) finish()
+                }
                 return
             }
         }
@@ -14735,12 +14982,14 @@ class MainActivity : Activity(), DebugDumpObserver {
                     refreshLocationDisplayName = refreshLocationDisplayName,
                     recoveryConfirmed = recoveryConfirmed,
                     partialRecovery = partialRecovery,
-                    transferConfirmed = true
+                    transferConfirmed = true,
+                    moveTargetView = moveTargetView
                 )
             }
             val dialog = dialogBuilder().setTitle("${if (canMove) "Copy or move" else "Copy"} $itemDescription?")
                 .setMessage(message)
-                .setNegativeButton("Cancel", null)
+                .setNegativeButton("Cancel") { _, _ -> if (desktopTransferOnly) finish() }
+                .setOnCancelListener { if (desktopTransferOnly) finish() }
             if (move && canMove) {
                 dialog.setPositiveButton("Move") { _, _ -> continueTransfer(true) }
                     .setNeutralButton("Copy") { _, _ -> continueTransfer(false) }
@@ -14756,6 +15005,7 @@ class MainActivity : Activity(), DebugDumpObserver {
             val containers = entries.filterNot { it in linkFiles }
             if (containers.any { entryBrowseDestination(it) == null }) {
                 Toast.makeText(this, "Virtual root accepts container links only. Regular files must go inside a storage container.", Toast.LENGTH_LONG).show()
+                if (desktopTransferOnly) finish()
                 return
             }
             if (containers.isNotEmpty()) {
@@ -14771,6 +15021,7 @@ class MainActivity : Activity(), DebugDumpObserver {
         } else {
             "${if (move) "Move" else "Copy"} $count items"
         }
+        val request = desktopTransferRequest
         val appEntries = entries.filter { AppsUri.isAppUri(it.uri) }
         val hasApps = appEntries.isNotEmpty() && !createLinks
         val isAppMove = move && hasApps
@@ -14790,7 +15041,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                 update(latestTransferUpdate)
             }
             try {
-                FileOperations.batchTransfer(
+                val transferred = FileOperations.batchTransfer(
                     entries = entries,
                     destinationFolderUri = destination,
                     move = move && !hasApps,
@@ -14813,15 +15064,38 @@ class MainActivity : Activity(), DebugDumpObserver {
                     }
                 )
                 transferSucceeded = !cancelled() && transferWarnings.isEmpty()
+                if (!cancelled() && request?.destination == destination) {
+                    transferred.singleOrNull()?.let { item ->
+                        runCatching { request?.placeOnDesktop?.invoke(item) }.onFailure {
+                            transferWarnings.add("The item was transferred. Its grid position could not be saved.")
+                            com.infinifolder.storage.DiagnosticLog.record("desktop.drop.position.failed", error = it)
+                        }
+                    }
+                }
                 if (!cancelled() && !createLinks) runCatching {
                     commonLocations.remember(destination, displayPathFor(destination) ?: getPathDisplay(destination))
                 }.onFailure { com.infinifolder.storage.DiagnosticLog.record("common-locations.remember.failed", error = it) }
             } finally {
+                com.infinifolder.overlay.LauncherFileDrags.notifyHomeChanged(request?.changed)
+                if (desktopTransferOnly) com.infinifolder.overlay.LauncherFileDrags.refreshFloating()
                 runOnUiThread {
                     if (isDestroyed) return@runOnUiThread
                     showTransferWarnings(transferWarnings)
-                    directoryIconCache.evictAll()
-                    val refreshDestination = { refreshTreeAfterTransfer(destination) }
+                    if (desktopTransferOnly) return@runOnUiThread
+                    val animateMovedDirectory = transferSucceeded && move && !createLinks
+                    if (animateMovedDirectory) {
+                        invalidateDirectoryIcon(destination)
+                        invalidateDirectoryIcon(refreshLocationAfterTransfer ?: current)
+                    }
+                    val refreshDestination = {
+                        refreshTreeAfterTransfer(destination) {
+                            if (animateMovedDirectory) {
+                                val destinationView = moveTargetView?.takeIf { it.isAttachedToWindow && it.isShown }
+                                    ?: findVisibleDirectoryView(destination)
+                                DirectoryMoveFeedback.breathe(destinationView)
+                            }
+                        }
+                    }
                     if (destination == localProvider.rootUri) refreshInternalSharedTree(refreshDestination)
                     else refreshDestination()
                     val sourceLocation = refreshLocationAfterTransfer
@@ -14853,7 +15127,11 @@ class MainActivity : Activity(), DebugDumpObserver {
                 }
             }
         }
-        enqueueOperationWindow(id)
+        if (desktopTransferOnly) {
+            OperationService.start(this)
+            showProgressDialog(id)
+            if (currentProgressDialog?.isShowing != true) finish()
+        } else enqueueOperationWindow(id)
     }
 
     private fun suggestedTransferTargets(excluded: ResourceRef): List<RecommendedTargetsView.Candidate> {
@@ -15274,7 +15552,7 @@ class MainActivity : Activity(), DebugDumpObserver {
                     runOnUiThread {
                         if (result is ProviderResult.Success) {
                             val renamed = result.value
-                            directoryIconCache.evictAll()
+                            invalidateDirectoryIcon(current ?: knownResourceParents.get(entry.uri))
                             refreshInternalSharedTree()
                             if (current == entry.uri) {
                                 current = renamed.uri
@@ -15498,6 +15776,10 @@ class MainActivity : Activity(), DebugDumpObserver {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
+        if (desktopTransferOnly) {
+            finish()
+            return
+        }
         com.infinifolder.storage.DiagnosticLog.record("browser.back.request", "home=$homeMode homePage=$homePage location=$current selecting=$selectionMode operationDialog=${currentProgressDialog?.isShowing == true}")
         when {
             !homeMode && current == null -> showHomeRoot()
@@ -15616,6 +15898,11 @@ class MainActivity : Activity(), DebugDumpObserver {
     override fun onResume() {
         super.onResume()
         if (forwardingHomeShortcut) return
+        if (desktopTransferOnly) {
+            if (backNavigation == null) backNavigation = ActivityBackNavigation.register(this) { finish() }
+            browserResumed = true
+            return
+        }
         if (closeAfterExternalViewerReturn) {
             closeAfterExternalViewerReturn = false
             com.infinifolder.storage.DiagnosticLog.record(

@@ -12,7 +12,19 @@ import java.io.InputStream
 internal object EmbeddedDirectoryLayout {
     private const val MAX_BYTES = 4096
 
-    data class Presentation(val visibleIcons: Int?, val backgroundAlpha: Int?)
+    data class Presentation(
+        val horizontal: Boolean,
+        val visibleIcons: Int?,
+        val backgroundAlpha: Int?,
+        val backgroundColor: Int?,
+        val dockHeightDp: Int?,
+        val animateMoves: Boolean,
+        val borderAlpha: Int?,
+        val borderColor: Int?,
+        val borderWidthDp: Float?,
+        val sortKey: String?,
+        val sortDescending: Boolean?,
+    )
 
     fun read(
         entries: List<ResourceEntry>,
@@ -46,17 +58,63 @@ internal object EmbeddedDirectoryLayout {
             ) return null
             val layout = parser.getAttributeValue(null, "layout")
             if (layout != null && layout != "horizontal" && layout != "vertical") return null
-            val count = if (layout == "horizontal") {
-                (parser.getAttributeValue(null, "visibleIcons")?.toIntOrNull() ?: 5).coerceIn(2, 12)
+            val horizontal = layout == "horizontal"
+            val count = if (horizontal) {
+                when (val visible = parser.getAttributeValue(null, "visibleIcons")) {
+                    null, "auto" -> null
+                    else -> visible.toIntOrNull()?.takeIf { it in 1..64 } ?: return null
+                }
             } else null
             val alphaText = parser.getAttributeValue(null, "backgroundAlpha")
             val alpha = alphaText?.toDoubleOrNull()?.takeIf { it in 0.0..1.0 }
             if (alphaText != null && alpha == null) return null
+            val colorText = parser.getAttributeValue(null, "backgroundColor")
+            val color = colorText?.let(android.graphics.Color::parseColor)
+            val dockHeightText = parser.getAttributeValue(null, "dockHeightDp")
+            val dockHeight = dockHeightText?.toIntOrNull()?.takeIf { it in 56..200 }
+            if (dockHeightText != null && dockHeight == null) return null
+            val animateText = parser.getAttributeValue(null, "animateMoves")
+            val animateMoves = when (animateText) {
+                null, "false" -> false
+                "true" -> true
+                else -> return null
+            }
+            val borderAlphaText = parser.getAttributeValue(null, "borderAlpha")
+            val borderAlpha = borderAlphaText?.toDoubleOrNull()?.takeIf { it in 0.0..1.0 }
+            if (borderAlphaText != null && borderAlpha == null) return null
+            val borderColorText = parser.getAttributeValue(null, "borderColor")
+            val borderColor = borderColorText?.let { runCatching { android.graphics.Color.parseColor(it) }.getOrNull() }
+            if (borderColorText != null && borderColor == null) return null
+            val borderWidthText = parser.getAttributeValue(null, "borderWidthDp")
+            val borderWidth = borderWidthText?.toFloatOrNull()?.takeIf { it in 0f..8f }
+            if (borderWidthText != null && borderWidth == null) return null
+            val sortKeyText = parser.getAttributeValue(null, "sortBy")
+            val sortKey = sortKeyText?.takeIf { it in setOf("name", "size", "last_used", "type", "modified") }
+            if (sortKeyText != null && sortKey == null) return null
+            val sortDescendingText = parser.getAttributeValue(null, "sortDescending")
+            val sortDescending = when (sortDescendingText) {
+                null -> null
+                "true" -> true
+                "false" -> false
+                else -> return null
+            }
             if (parser.nextTag() != XmlPullParser.END_TAG) return null
             var end = parser.next()
             while (end == XmlPullParser.TEXT && parser.isWhitespace) end = parser.next()
             if (end != XmlPullParser.END_DOCUMENT) return null
-            Presentation(count, alpha?.let { kotlin.math.round(it * 255).toInt() })
+            Presentation(
+                horizontal,
+                count,
+                alpha?.let { kotlin.math.round(it * 255).toInt() },
+                color,
+                dockHeight,
+                animateMoves,
+                borderAlpha?.let { kotlin.math.round(it * 255).toInt() },
+                borderColor,
+                borderWidth,
+                sortKey,
+                sortDescending,
+            )
         }.getOrNull()
     }
 }

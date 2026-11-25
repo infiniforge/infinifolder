@@ -45,14 +45,64 @@ internal class PinBoardDirectory(
 
     private fun ensureDirectory() {
         var parent = ref(local.rootUri)
-        for (name in listOf("InfiniFolder", "Pin board")) {
-            val childFile = if (name == "InfiniFolder") file.parentFile!! else file
+        var childFile = local.store.root
+        for (name in RELATIVE_PATH.split('/')) {
+            childFile = File(childFile, name)
             val childRef = ref(local.uriFor(childFile))
             val existing = provider.stat(childRef)
             val entry = if (existing is ProviderResult.Success) existing.value
                 else provider.createDirectory(parent, name).value()
             if (!entry.metadata.isDirectory) throw IOException("${entry.metadata.name} is not a directory")
             parent = entry.ref
+        }
+        migrateLegacyData()
+    }
+
+    /** Move old public Folder data under infini/folder without replacing destination files. */
+    private fun migrateLegacyData() {
+        val target = File(local.store.root, DATA_ROOT)
+        for (name in LEGACY_DATA_ROOTS) {
+            val legacy = File(local.store.root, name)
+            val path = legacy.toPath()
+            if (!java.nio.file.Files.exists(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) continue
+            if (java.nio.file.Files.isSymbolicLink(path) ||
+                !java.nio.file.Files.isDirectory(path, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                throw IOException("Cannot migrate legacy Folder data directory: ${legacy.path}")
+            }
+            migrateLegacyItem(legacy, target)
+        }
+    }
+
+    private fun migrateLegacyItem(source: File, destination: File) {
+        val sourcePath = source.toPath()
+        val destinationPath = destination.toPath()
+        if (!java.nio.file.Files.exists(sourcePath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return
+        if (!java.nio.file.Files.exists(destinationPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+            java.nio.file.Files.move(sourcePath, destinationPath)
+            return
+        }
+        val sourceDirectory = java.nio.file.Files.isDirectory(sourcePath, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        val destinationDirectory = java.nio.file.Files.isDirectory(destinationPath, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+        if (sourceDirectory && destinationDirectory) {
+            val children = source.listFiles() ?: throw IOException("Cannot list legacy Folder data: ${source.path}")
+            children.forEach { child -> migrateLegacyItem(child, File(destination, child.name)) }
+            if (source.listFiles()?.isEmpty() == true) java.nio.file.Files.deleteIfExists(sourcePath)
+            return
+        }
+        val available = availableMigrationName(destination)
+        java.nio.file.Files.move(sourcePath, available.toPath())
+    }
+
+    private fun availableMigrationName(destination: File): File {
+        val name = destination.name
+        val dot = name.lastIndexOf('.').takeIf { it > 0 }
+        val stem = if (dot == null) name else name.substring(0, dot)
+        val extension = if (dot == null) "" else name.substring(dot)
+        var number = 1
+        while (true) {
+            val candidate = File(destination.parentFile, "$stem (migrated $number)$extension")
+            if (!java.nio.file.Files.exists(candidate.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) return candidate
+            number++
         }
     }
 
@@ -378,7 +428,9 @@ internal class PinBoardDirectory(
     }
 
     companion object {
-        const val RELATIVE_PATH = "InfiniFolder/Pin board"
+        private const val DATA_ROOT = "infini/folder"
+        private val LEGACY_DATA_ROOTS = listOf("InfiniFolder", "infinifolder")
+        const val RELATIVE_PATH = "$DATA_ROOT/Pin board"
         private val ORDER_PREFIX = Regex("^(\\d+)[ _-]+")
         private const val ORDER_JOURNAL = ".pin-board-order.json"
     }

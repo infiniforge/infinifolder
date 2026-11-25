@@ -181,7 +181,7 @@ changes still need device checks. Ordinary copy/move undo excludes torrents.
 
 ## Persistent pinned container targets
 
-- [ ] Accept public InfiniFolder/Pin board creation, one-time/retried migration,
+- [ ] Accept public infini/folder/Pin board creation, one-time/retried migration,
   restart, external file changes, Rename/Properties/Unpin and preserved targets;
   test storage denial, filename conflicts, embedded artwork and link navigation.
   See [public pin board](navigation-menus-disk-usage.md#public-pin-board-directory).
@@ -210,7 +210,7 @@ changes still need device checks. Ordinary copy/move undo excludes torrents.
 - [ ] Confirm alphabetical tree siblings in sidebar/picker, including Virtual root, remote/partial listings, archives, new folders, case-varied names and retained expansion/selection. See [tree ordering](navigation-menus-disk-usage.md#tree-ordering--2026-11-04).
 
 - [ ] Complete pattern/error, sort/selection/scroll and menu acceptance checks.
-- [ ] Add most-used sorting after defining usage statistics and stable resource identity.
+- [ ] Verify last-used sorting, reverse order, and app-wide default changes across main, floating, and embedded views. See [window presentation defaults](window-presentation.md).
 
 ## Additional container support and validation
 

@@ -52,7 +52,8 @@ internal object LauncherFileDrags {
         previous.lifetime.unlinkToDeath(previous.death, 0)
     }
 
-    fun send(action: Int, surface: String, x: Float, y: Float, token: String? = null, icon: Bitmap? = null) {
+    fun send(action: Int, surface: String, x: Float, y: Float, token: String? = null,
+        icon: Bitmap? = null, isLink: Boolean = false) {
         val callback = host?.callback ?: return
         transact(callback, CALLBACK_DRAG) { data ->
             data.writeInt(action)
@@ -61,6 +62,19 @@ internal object LauncherFileDrags {
             data.writeFloat(y)
             data.writeString(token)
             data.writeParcelable(icon, 0)
+            data.writeInt(if (isLink) 1 else 0)
+        }
+    }
+
+    fun previewDockDrop(active: Boolean, localX: Float, localY: Float, screenX: Float, screenY: Float) {
+        main.post {
+            val live = browsers.toList().asReversed()
+            val coveredByFloatingWindow = active && live.any {
+                it.floatingLauncherDropTarget(screenX, screenY) != null
+            }
+            live.filter(FolderBrowserController::isEmbeddedDockSurface).forEach { browser ->
+                browser.updateDockInsertionPreview(localX, localY, active && !coveredByFloatingWindow)
+            }
         }
     }
 
@@ -100,7 +114,7 @@ internal object LauncherFileDrags {
         main.post { browsers.forEach { it.refreshLauncherFloating() } }
     }
 
-    data class Target(val directory: Uri, val folder: Uri?)
+    data class Target(val directory: Uri, val folder: Uri?, val dockPosition: Int? = null)
 
     fun target(screenX: Float, screenY: Float, surface: String?, localX: Float, localY: Float): Target? {
         val query = FutureTask {

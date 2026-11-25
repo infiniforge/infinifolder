@@ -629,8 +629,14 @@ open class MainActivity : Activity(), DebugDumpObserver {
         isOperationWindowHidden = savedInstanceState?.getBoolean("operation_window_hidden", false) ?: false
         viewMode = BrowserViewMode.fromPreference(shared.getString("view_mode", null), shared.getBoolean("grid", true))
         sortByName = shared.getBoolean("sort_name", true)
-        sortKey = shared.getString("sort_key", if (sortByName) "name" else "modified") ?: "name"
-        sortDescending = shared.getBoolean("sort_descending", !sortByName)
+        sortKey = shared.getString(
+            "default_sort_key",
+            shared.getString("sort_key", if (sortByName) "name" else "modified"),
+        ) ?: BrowserDefaults.DEFAULT_SORT_KEY
+        sortDescending = shared.getBoolean(
+            "default_sort_descending",
+            shared.getBoolean("sort_descending", !sortByName),
+        )
         showHidden = shared.getBoolean("show_hidden", false)
         com.infinifolder.theme.ThemeManager.init(applicationContext)
         val initialTheme = com.infinifolder.theme.ThemeManager.activeTheme
@@ -822,7 +828,14 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     if (isFinishing || isDestroyed || generation != browserNavigationGeneration) return@runOnUiThread
                     when {
                         entry == null -> openContainerLinkUri(uri, null, requireContainer = false, origin = LinkNavigationOrigin.VIRTUAL_ROOT)
-                        entry.metadata.isDirectory -> navigate(entry.uri, displayName = entry.metadata.name)
+                        entry.metadata.isDirectory -> {
+                            val name = entry.metadata.name.ifBlank { displayNameFor(entry.uri) ?: "Folder" }
+                            navigateToAbsoluteLocation(
+                                entry.uri,
+                                externalAbsoluteBreadcrumbRoute(entry.uri, name, entry),
+                                name,
+                            )
+                        }
                         else -> open(entry)
                     }
                 }
@@ -5391,9 +5404,16 @@ open class MainActivity : Activity(), DebugDumpObserver {
             entryIconViews.clear()
             entryArtworkRefreshers.clear()
             clearEntryContentViews()
+            val lastUsed = if (sortKey == "last_used") ResourceUsageHistory.lastUsed(this, entries.map { it.ref }) else emptyMap()
             val rows = if (pinBoard.isRoot(current)) entries.filter { showHidden || !it.metadata.isHidden }
                 .sortedWith(compareBy<ResourceEntry> { it.metadata.name.lowercase(Locale.ROOT) }.thenBy { it.metadata.name })
-                else FileViewGrid.sortedEntries(entries, showHidden, sortKey, sortDescending)
+                else FileViewGrid.sortedEntries(
+                    entries,
+                    showHidden,
+                    sortKey,
+                    sortDescending,
+                    lastUsedAt = { lastUsed[it.ref] ?: 0L },
+                )
             displayedEntries = rows
             if (rows.isEmpty()) {
                 content.addView(TextView(this).apply {
@@ -5785,6 +5805,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 return@OnClickListener
             }
             if (current == com.infinifolder.storage.PartialDownloadsProvider.ROOT) {
+                ResourceUsageHistory.record(this@MainActivity, entry.ref)
                 openFoundPartialDownload(entry)
                 return@OnClickListener
             }
@@ -5793,10 +5814,12 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 return@OnClickListener
             }
             if (isShortcut) {
+                ResourceUsageHistory.record(this@MainActivity, entry.ref)
                 openShortcut(entry)
                 return@OnClickListener
             }
             if (entry.metadata.isDirectory) {
+                ResourceUsageHistory.record(this@MainActivity, entry.ref)
                 navigate(entry.uri, displayName = entry.metadata.name)
                 return@OnClickListener
             }
@@ -6489,6 +6512,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
     private fun open(entry: ResourceEntry, externalOnly: Boolean = false, confirmCommands: Boolean = false,
         forceExternalChooser: Boolean = false, skipRawMetadata: Boolean = false, skipMagic:Boolean=false,
         validatedMimeOverride: String? = null, skipContainer: Boolean = false) {
+        ResourceUsageHistory.record(this, entry.ref)
         if (!entry.metadata.isDirectory && entry.metadata.name.endsWith(".incomplete", true) && !externalOnly) {
             resumeIncompleteDownload(entry.ref)
             return
@@ -7016,7 +7040,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 }
             }
             tail += rootContainerLinks.map { (entry, shortcut) -> rootLinkHomeItem(entry, shortcut) }
-            tail += HomeItem("📌", "Pin board", "InfiniFolder / Pin board", { openPinBoard() },
+            tail += HomeItem("📌", "Pin board", "infini/folder/Pin board", { openPinBoard() },
                 treeKey = "pin_board", treeUri = pinBoard.uri, treeExpandable = true,
                 needsAccessBadge = !localProvider.hasAccess())
             tail += HomeItem("📱", "Application public", "Storage exposed by applications", {
@@ -7196,7 +7220,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         if (storageAccessDialog?.isShowing == true) return
         val modern = android.os.Build.VERSION.SDK_INT >= 30
         storageAccessDialog = dialogBuilder().setTitle(if (pinBoardRequest) "Access pin board" else "Access internal shared storage")
-            .setMessage(if (pinBoardRequest && modern) "The pin board is stored in Internal shared storage / InfiniFolder / Pin board. Enable Allow access to manage all files for InfiniFolder in Android settings to read and update its links."
+            .setMessage(if (pinBoardRequest && modern) "The pin board is stored in Internal shared storage / infini/folder/Pin board. Enable Allow access to manage all files for InfiniFolder in Android settings to read and update its links."
                 else if (modern) "To list the actual files and folders, including Downloads, enable Allow access to manage all files for InfiniFolder in Android settings. Android’s folder picker cannot grant the storage root or Downloads. Other apps’ private data stays restricted."
                 else "Allow storage access to browse the files and folders in internal shared storage.")
             .setNegativeButton("Not now", null)
@@ -10550,11 +10574,17 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     if (!homeMode) updateListingStatus()
                     renderCurrentContents(); refreshInternalSharedTree(); rebuildTreeRoots()
                 },
-                submenu("Sort order", listOf("name" to "Name", "type" to "File type (MIME)", "size" to "Size", "modified" to "Modified").map { (key, label) ->
+                submenu("Sort order", listOf(
+                    "name" to "Alphabetical",
+                    "size" to "Size",
+                    "last_used" to "Last used",
+                    "type" to "File type (MIME)",
+                    "modified" to "Modified",
+                ).map { (key, label) ->
                     action((if (sortKey == key) "✓  " else "") + label) { setSortOrder(key, sortDescending) }
                 } + listOf(
-                    action((if (!sortDescending) "✓  " else "") + "Ascending / A–Z") { setSortOrder(sortKey, false) },
-                    action((if (sortDescending) "✓  " else "") + "Descending / Z–A") { setSortOrder(sortKey, true) }
+                    action((if (!sortDescending) "✓  " else "") + sortDirectionLabel(sortKey, false)) { setSortOrder(sortKey, false) },
+                    action((if (sortDescending) "✓  " else "") + sortDirectionLabel(sortKey, true)) { setSortOrder(sortKey, true) }
                 )),
                 appearanceMenu("Appearance"),
                 action("Refresh") { refreshCurrentLocation() },
@@ -10581,6 +10611,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             )),
             submenu("Settings", listOf(
                 appearanceMenu("Appearance and themes"),
+                action("Floating and embedded defaults…") { showBrowserDefaultsDialog() },
                 action("MIME and URI icon registry…") { startActivity(Intent(this, com.infinifolder.preview.IconRegistryEditorActivity::class.java)) },
                 action("Browse icon themes…") { showIconThemeDialog() },
                 action("Import freedesktop.org icon theme…") { showImportThemeOptionsDialog() },
@@ -10620,10 +10651,155 @@ open class MainActivity : Activity(), DebugDumpObserver {
             }.show()
     }
 
+    private fun sortDirectionLabel(key: String, descending: Boolean): String = when (key) {
+        "size" -> if (descending) "Largest first" else "Smallest first"
+        "last_used" -> if (descending) "Most recently used first" else "Least recently used first"
+        "modified" -> if (descending) "Newest first" else "Oldest first"
+        "type" -> if (descending) "Reverse file type order" else "File type order"
+        else -> if (descending) "Z–A" else "A–Z"
+    }
+
     private fun setSortOrder(key: String, descending: Boolean) {
         sortKey = key; sortDescending = descending
-        shared.edit().putString("sort_key", key).putBoolean("sort_descending", descending).apply()
+        shared.edit()
+            .putString("sort_key", key)
+            .putBoolean("sort_descending", descending)
+            .putString("default_sort_key", key)
+            .putBoolean("default_sort_descending", descending)
+            .apply()
         renderCurrentContents()
+    }
+
+    private fun showBrowserDefaultsDialog() {
+        val context = dialogContext()
+        val preferences = getSharedPreferences("browser", MODE_PRIVATE)
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(8), dp(20), dp(8))
+        }
+        fun label(text: String) = TextView(context).apply {
+            this.text = text
+            textSize = 14f
+            setTextColor(setTextColorForTheme())
+            setPadding(0, dp(10), 0, dp(3))
+        }
+        fun colorInput(title: String, initial: String?, hint: String): EditText {
+            body.addView(label(title))
+            return EditText(context).apply {
+                setSingleLine(true)
+                setText(initial.orEmpty())
+                this.hint = hint
+                body.addView(this)
+            }
+        }
+        fun slider(title: String, initial: Int, max: Int, suffix: String): SeekBar {
+            val value = TextView(context).apply { setTextColor(setTextColorForTheme()) }
+            body.addView(label(title))
+            body.addView(value)
+            val seek = SeekBar(context).apply {
+                this.max = max
+                progress = initial.coerceIn(0, max)
+                setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                    override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                        value.text = "$progress$suffix"
+                    }
+                    override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+                    override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+                })
+            }
+            value.text = "${seek.progress}$suffix"
+            body.addView(seek)
+            return seek
+        }
+
+        val style = BrowserDefaults.windowStyle(this)
+        val backgroundColor = colorInput(
+            "Default window background color",
+            preferences.getString("default_window_background_color", null),
+            "Blank uses the current theme",
+        )
+        val backgroundAlpha = slider(
+            "Default background opacity",
+            preferences.getInt("default_window_background_alpha", BrowserDefaults.DEFAULT_BACKGROUND_ALPHA),
+            100,
+            "%",
+        )
+        val borderColor = colorInput(
+            "Default border color",
+            preferences.getString("default_window_border_color", null)
+                ?: String.format(Locale.ROOT, "#%08X", style.borderColor),
+            "#AARRGGBB",
+        )
+        val borderAlpha = slider(
+            "Default border opacity",
+            preferences.getInt("default_window_border_alpha", BrowserDefaults.DEFAULT_BORDER_ALPHA),
+            100,
+            "%",
+        )
+        val borderWidth = slider(
+            "Default border width",
+            preferences.getFloat("default_window_border_width_dp", BrowserDefaults.DEFAULT_BORDER_WIDTH_DP).roundToInt(),
+            8,
+            " dp",
+        )
+        body.addView(label("Default sorting"))
+        val sortKeys = listOf("name", "size", "last_used", "type", "modified")
+        val sortLabels = listOf("Alphabetical", "Size", "Last used", "File type", "Modified")
+        val sortSpinner = Spinner(context).apply {
+            adapter = ArrayAdapter(context, android.R.layout.simple_spinner_dropdown_item, sortLabels)
+            setSelection(sortKeys.indexOf(sortKey).takeIf { it >= 0 } ?: 0)
+        }
+        body.addView(sortSpinner)
+        val reverse = CheckBox(context).apply {
+            text = "Reverse this order"
+            isChecked = sortDescending
+            setTextColor(setTextColorForTheme())
+        }
+        body.addView(reverse)
+        val scroll = ScrollView(context).apply { isFillViewport = false; addView(body) }
+        dialogBuilder().setTitle("Floating and embedded defaults")
+            .setMessage("Appearance defaults apply to floating and embedded windows; sort defaults apply app-wide. A directory's .folder.xml can override its window appearance and sort order.")
+            .setView(scroll)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Save", null)
+            .create().also { dialog ->
+                dialog.setOnShowListener {
+                    dialog.getButton(android.app.AlertDialog.BUTTON_POSITIVE).setOnClickListener {
+                        val backgroundText = backgroundColor.text.toString().trim()
+                        val borderText = borderColor.text.toString().trim()
+                        val parsedBackground = if (backgroundText.isEmpty()) null else
+                            runCatching { Color.parseColor(backgroundText) }.getOrNull()
+                        val parsedBorder = runCatching { Color.parseColor(borderText) }.getOrNull()
+                        if (backgroundText.isNotEmpty() && parsedBackground == null) {
+                            backgroundColor.error = "Enter a color such as #FF42243D"
+                            return@setOnClickListener
+                        }
+                        if (parsedBorder == null) {
+                            borderColor.error = "Enter a color such as #FFBAD8E4"
+                            return@setOnClickListener
+                        }
+                        val key = sortKeys[sortSpinner.selectedItemPosition]
+                        val descending = reverse.isChecked
+                        val editor = preferences.edit()
+                            .putInt("default_window_background_alpha", backgroundAlpha.progress)
+                            .putString("default_window_border_color", String.format(Locale.ROOT, "#%08X", parsedBorder))
+                            .putInt("default_window_border_alpha", borderAlpha.progress)
+                            .putFloat("default_window_border_width_dp", borderWidth.progress.toFloat())
+                            .putString("default_sort_key", key)
+                            .putBoolean("default_sort_descending", descending)
+                            .putString("sort_key", key)
+                            .putBoolean("sort_descending", descending)
+                        if (parsedBackground == null) editor.remove("default_window_background_color")
+                        else editor.putString("default_window_background_color", String.format(Locale.ROOT, "#%08X", parsedBackground))
+                        editor.apply()
+                        sortKey = key
+                        sortDescending = descending
+                        renderCurrentContents()
+                        dialog.dismiss()
+                    }
+                }
+                dialog.show()
+            }
     }
 
     private fun showPatternSelection(regularExpression: Boolean) {
@@ -14750,7 +14926,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
     private fun readDesktopLocations(): List<Pair<String, Uri>> {
         if (!localProvider.hasAccess()) return emptyList()
-        val root = localProvider.store.root.resolve("infini/desktop").toPath()
+        val root = localProvider.store.root.resolve("infini/launch/desktop").toPath()
         val noFollow = java.nio.file.LinkOption.NOFOLLOW_LINKS
         if (!java.nio.file.Files.isDirectory(root, noFollow)) return emptyList()
 
@@ -14962,13 +15138,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
             val canMove = moveDecision.mayAttempt
             val containsInstalledApps = entries.any { AppsUri.isAppUri(it.uri) }
             val message = buildString {
-                append("Transfer $itemDescription to:\n$destinationName\n\n")
-                append("Copy keeps the originals. Existing files are kept and copies receive unused names, including when copying into the same folder.")
-                if (canMove) {
-                    append("\n\nMove removes the originals after a successful transfer.")
-                    if (containsInstalledApps) append(" Moving an installed app exports it and then asks Android to uninstall it.")
-                } else {
-                    append("\n\nMove is unavailable: ${moveDecision.reason ?: "one or more selected items cannot be moved"}")
+                append("To: $destinationName")
+                if (canMove && containsInstalledApps) {
+                    append("\nMoving an installed app also requests its uninstall.")
+                } else if (!canMove && moveDecision.reason != null) {
+                    append("\nMove unavailable: ${moveDecision.reason}")
                 }
             }
             val continueTransfer: (Boolean) -> Unit = { selectedMove ->

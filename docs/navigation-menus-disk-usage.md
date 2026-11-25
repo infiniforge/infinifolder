@@ -51,7 +51,7 @@ InfiniFolder contains no InfiniPlay Favorites logic.
 
 ## Menus and navigation
 
-Hamburger and overflow open the same nested File/Edit/View/Select/Settings menu, with right-aligned submenu triangles. The Tree/Files toolbar label switches panes. File → New contains folder, link, external storage connection links and supported document/archive templates. Link creation offers a protocol dropdown for custom URI, SFTP/SSH, SMB/Samba, WebDAV and FTP/FTPS, with saved-connection selection or the matching setup form. The same choices are available when adding container links at Virtual root. Unsupported archive writers are disabled explicitly. View → Layout selects List, Grid, or Staggered Icons; View also exposes hidden files, sorting and themes. Settings manages default viewers/apps; Select offers mode and wildcard/regex matching in the current folder. Most-used sorting remains future work.
+Hamburger and overflow open the same nested File/Edit/View/Select/Settings menu, with right-aligned submenu triangles. The Tree/Files toolbar label switches panes. File → New contains folder, link, external storage connection links and supported document/archive templates. Link creation offers a protocol dropdown for custom URI, SFTP/SSH, SMB/Samba, WebDAV and FTP/FTPS, with saved-connection selection or the matching setup form. The same choices are available when adding container links at Virtual root. Unsupported archive writers are disabled explicitly. View → Layout selects List, Grid, or Staggered Icons; View also exposes hidden files, sorting and themes. Settings includes default viewers/apps and floating/embedded appearance and sorting defaults; Select offers mode and wildcard/regex matching in the current folder. Sort supports alphabetical name, MIME type, size, modified time, and last used in both directions. See [window presentation defaults](window-presentation.md).
 
 Persistent half-size pins sit between toolbar and breadcrumbs; the row disappears when empty except during a drag. Pin to top/Unpin are long-press actions. Empty pin-board space creates a link; dropping onto a pinned container copies into its destination. Other breadcrumbs, containers and visible tree nodes accept transfers and linger navigation. The navigation tree has no long-press actions and uses the common theme without a separate green tint.
 
@@ -241,7 +241,7 @@ revocation. The owner's manual full-storage grant itself is confirmed.
 
 ## Public pin board directory
 
-The compact pin board is a view of **Internal storage → InfiniFolder → Pin board**.
+The compact pin board is a view of **Internal storage → infini → folder → Pin board**.
 Virtual root includes a **Pin board** directory entry. It uses the existing local
 storage provider, `.iflink` format, shared file cards, artwork resolver and rename/
 properties APIs. Normal directory browsing exposes the usual file operations;

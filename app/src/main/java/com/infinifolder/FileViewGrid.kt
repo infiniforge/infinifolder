@@ -15,12 +15,19 @@ object FileViewGrid {
     private const val STAGGERED_ROW_TIGHTENING_DP = 16
     private const val STAGGERED_LABEL_MARGIN_DP = 4
 
-    fun sortedEntries(entries: List<ResourceEntry>, showHidden: Boolean, sortKey: String, descending: Boolean): List<ResourceEntry> {
+    fun sortedEntries(
+        entries: List<ResourceEntry>,
+        showHidden: Boolean,
+        sortKey: String,
+        descending: Boolean,
+        lastUsedAt: (ResourceEntry) -> Long = { 0L },
+    ): List<ResourceEntry> {
         val byName = compareBy<ResourceEntry> { it.metadata.name.lowercase(java.util.Locale.ROOT) }.thenBy { it.metadata.name }
         val ordering = when (sortKey) {
             "type" -> compareBy<ResourceEntry> { com.infinifolder.mime.MimeRegistry.normalize(it.metadata.mimeType) }.then(byName)
             "size" -> compareBy<ResourceEntry> { it.metadata.sizeBytes ?: -1L }.then(byName)
             "modified" -> compareBy<ResourceEntry> { it.metadata.modifiedAtMillis ?: 0L }.then(byName)
+            "last_used" -> compareBy<ResourceEntry> { lastUsedAt(it) }.then(byName)
             else -> byName
         }.let { if (descending) it.reversed() else it }
         return entries.filter { showHidden || !it.metadata.isHidden }

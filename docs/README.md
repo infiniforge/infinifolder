@@ -17,6 +17,7 @@ format handling, and integration boundaries.
 - [Navigation, browser view modes, menus, selection and disk usage](navigation-menus-disk-usage.md)
 - [Recursive file search](search.md)
 - [Breadcrumb disk space profile](breadcrumb-space-profile.md)
+- [Floating and embedded appearance and sort defaults](window-presentation.md)
 - [Floating browser controls and backdrop](floating-launcher-shortcuts.md)
 - [Runtime capability discovery](runtime-capabilities.md)
 - [Implemented file formats](file-formats.md)

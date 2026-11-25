@@ -40,6 +40,24 @@ it has no `libinfiniselect` dependency and its own DocumentsProvider exposes
 Infinikey-owned layout/theme files. The planned Canvas, Wave, Track, Launch, and
 Play directories do not yet implement storage clients.
 
+## Shared app data
+
+The archive scratch cache uses `Internal storage/infini/folder/cache` when
+InfiniFolder has shared-storage access. On first use, existing cache files in
+the legacy `Internal storage/infinifolder/cache` directory are moved when
+possible; conflicting files are left in the legacy directory rather than
+overwritten. Without shared-storage access, app-private external/internal cache
+locations use the same `infini/folder/cache` suffix and migrate their legacy
+cache when present. The public pin board is stored at
+`Internal storage/infini/folder/Pin board`. On first board access, InfiniFolder
+merges data from the legacy public `InfiniFolder/` and `infinifolder/` roots
+into `infini/folder/`; name conflicts receive a migrated suffix, never
+replacing existing data. Unfinished-download discovery links and recent
+external links remain in their library providers' app-private files
+directories; they do not reference the legacy public Folder directory.
+InfiniFolder owns this path policy and supplies the cache root to libinfinivault
+through its callback.
+
 ## Android provider and resource lifetime
 
 Infinifolder exposes the standard DocumentsProvider authority

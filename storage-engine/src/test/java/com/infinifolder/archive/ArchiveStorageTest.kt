@@ -224,7 +224,7 @@ class ArchiveStorageTest {
             zos.closeArchiveEntry()
         }
 
-        val cacheBase = File(tempFolder.root, "infinifolder/cache")
+        val cacheBase = File(tempFolder.root, "infini/folder/cache")
         assertFalse(cacheBase.exists())
 
         // Verify cache directory creation

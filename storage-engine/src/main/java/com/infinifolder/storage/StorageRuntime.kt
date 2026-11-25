@@ -23,7 +23,9 @@ class StorageRuntime private constructor(context: Context) {
         Thread(task, "common-locations-record").apply { isDaemon = true }
     }
     val local = LocalStorageProvider(app)
-    val archives = ArchiveStorageProvider(app, local)
+    val archives = ArchiveStorageProvider(app, local, cacheRootProvider = {
+        FolderDataPaths.archiveCacheRoot(app, local)
+    })
     val apps = AppsStorageProvider(app)
     val containerLinks = ContainerLinksProvider(app)
     val partialDownloads = PartialDownloadsProvider(app)

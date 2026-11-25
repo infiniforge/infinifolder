@@ -85,7 +85,7 @@ an icon or URI rule exists.
 A shared floating-browser/widget presentation must respect Android widget limits.
 Floating browsing and launcher shortcuts exist; a general interactive widget does
 not. Rule-based Downloads organization needs dry-run/conflicts and explicit trigger
-policies. Most-used sorting needs stable identities and usage/privacy rules.
+policies. Last-used sorting now uses bounded hashed resource identities and app-owned settings; see [window presentation defaults](window-presentation.md).
 
 [Android content integration](infinifolder_android_content_integration.md) remains
 a design proposal for virtual documents and translation. Runtime handler discovery

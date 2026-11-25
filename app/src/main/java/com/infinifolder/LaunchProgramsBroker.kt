@@ -12,6 +12,7 @@ import android.os.Build
 import android.os.Bundle
 import android.provider.MediaStore
 import android.provider.Settings
+import android.util.Xml
 import com.infinifolder.apps.AppCategories
 import com.infinifolder.apps.AppsUri
 import com.infinifolder.mime.MimeRegistry
@@ -35,6 +36,7 @@ import org.json.JSONObject
 import java.io.ByteArrayOutputStream
 import java.io.FileOutputStream
 import java.io.IOException
+import java.io.StringReader
 import java.nio.file.FileAlreadyExistsException
 import java.nio.file.FileVisitResult
 import java.nio.file.Files
@@ -49,6 +51,8 @@ import java.nio.file.attribute.BasicFileAttributes
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.math.roundToInt
+import org.xmlpull.v1.XmlPullParser
 
 /** Owns the shared Programs tree and install checkpoint for the verified InfiniLaunch caller. */
 internal class LaunchProgramsBroker(private val app: Context) {
@@ -56,6 +60,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
     private val iconResolver by lazy { ResourceIconResolver(app) }
     private val checkpointLock = Any()
     private val workspaceLock = Any()
+    private val desktopMigrationLock = Any()
     private val dockLock = Any()
 
     private data class InstalledApp(val packageName: String, val label: String, val category: String, val installedAt: Long)
@@ -84,6 +89,9 @@ internal class LaunchProgramsBroker(private val app: Context) {
             val result = when (args.getString("operation")) {
                 "directory" -> directory(args.getString("category"))
                 "dock" -> synchronized(dockLock) { dock() }
+                "save-dock-settings" -> synchronized(dockLock) { saveDockSettings(args) }
+                "remove-dock-entry" -> synchronized(dockLock) { removeDockEntry(args) }
+                "move-dock-entry" -> synchronized(dockLock) { moveDockEntry(args) }
                 "workspace" -> synchronized(workspaceLock) { workspace() }
                 "desktop" -> synchronized(workspaceLock) { desktop(create = null, select = null) }
                 "desktop-entry-appearance" -> synchronized(workspaceLock) { desktopEntryAppearance(args) }
@@ -106,9 +114,17 @@ internal class LaunchProgramsBroker(private val app: Context) {
                     else LauncherFileDrags.detach(lifetime)
                     Bundle()
                 }
-                "route-drop" -> routeDrop(args)
+                "route-drop" -> synchronized(dockLock) { routeDrop(args) }
+                "dock-drop-preview" -> {
+                    LauncherFileDrags.previewDockDrop(args.getBoolean("active"),
+                        args.getFloat("localX"), args.getFloat("localY"),
+                        args.getFloat("screenX"), args.getFloat("screenY"))
+                    Bundle()
+                }
                 "transfer-desktop-entry" -> transferDesktopEntry(args)
-                "drop-desktop-entry" -> synchronized(workspaceLock) { dropDesktopEntry(args) }
+                "drop-desktop-entry" -> synchronized(dockLock) {
+                    synchronized(workspaceLock) { dropDesktopEntry(args) }
+                }
                 "remove-desktop-entry" -> synchronized(workspaceLock) { removeDesktopEntry(args) }
                 "create-desktop-folder" -> synchronized(workspaceLock) {
                     val directory = desktopDirectory(requireNotNull(args.getString("name")))
@@ -166,10 +182,23 @@ internal class LaunchProgramsBroker(private val app: Context) {
 
     private fun directory(category: String?): Bundle {
         val root = programsRoot()
+        ensureProgramsSort(root)
         val focus = category?.takeIf(String::isNotEmpty)?.let { existingCategory(root, it) }
         return Bundle().apply {
             putString("uri", local.uriFor((focus ?: root).toFile()).toString())
             if (focus != null) putString("category", root.relativize(focus).toString())
+        }
+    }
+
+    private fun ensureProgramsSort(directory: Path) {
+        val config = directory.resolve(".folder.xml")
+        if (Files.notExists(config, NOFOLLOW_LINKS)) {
+            val default = """<folder version="1" sortBy="name" sortDescending="false"/>"""
+            try {
+                Files.write(config, default.toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
+            } catch (_: java.nio.file.FileAlreadyExistsException) {
+                // Keep a concurrently created file.
+            }
         }
     }
 
@@ -197,18 +226,287 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 // Preserve a file created in Folder while Home was starting.
             }
         } else if (Files.isRegularFile(config, NOFOLLOW_LINKS)) {
-            // Update only the exact template emitted by earlier versions.
+            // Update only exact stock templates emitted by earlier versions.
             runCatching {
-                if (readBounded(config, LEGACY_DOCK_LAYOUT.length) == LEGACY_DOCK_LAYOUT) {
+                val existing = readBounded(config, 4096)
+                val legacy = LEGACY_DOCK_LAYOUTS.firstOrNull { it == existing }
+                if (legacy != null) {
                     replaceSharedFile(
-                        config, LEGACY_DOCK_LAYOUT, DEFAULT_DOCK_LAYOUT.toByteArray(Charsets.UTF_8),
-                        LEGACY_DOCK_LAYOUT.length, "dock presentation",
+                        config, legacy, DEFAULT_DOCK_LAYOUT.toByteArray(Charsets.UTF_8),
+                        MAX_DOCK_LAYOUT_BYTES, "dock presentation",
                     )
                 }
             }.onFailure { DiagnosticLog.record("launch.dock.presentation", "", it) }
         }
         if (created) seedDock(directory)
-        return Bundle().apply { putString("uri", local.uriFor(directory.toFile()).toString()) }
+        normalizeDockEntries(directory)
+        normalizeDockIconCapacity(config)
+        val raw = readSharedFile(config, MAX_DOCK_LAYOUT_BYTES, "dock presentation")
+            ?: DEFAULT_DOCK_LAYOUT
+        return dockBundle(directory, raw)
+    }
+
+    private fun normalizeDockIconCapacity(config: Path) {
+        if (!Files.isRegularFile(config, NOFOLLOW_LINKS)) return
+        runCatching {
+            val current = readBounded(config, MAX_DOCK_LAYOUT_BYTES) ?: return@runCatching
+            val attributes = parseDockAttributes(current)
+            var changed = false
+            if (attributes["visibleIcons"] != null && attributes["visibleIcons"] != "auto") {
+                attributes["visibleIcons"] = "auto"
+                changed = true
+            }
+            if (attributes.putIfAbsent("borderColor", "#FFBAD8E4") == null) changed = true
+            if (attributes.putIfAbsent("borderAlpha", "0.50") == null) changed = true
+            if (attributes.putIfAbsent("borderWidthDp", "1") == null) changed = true
+            if (changed) {
+                val updated = serializeDockAttributes(attributes)
+                replaceSharedFile(config, current, updated.toByteArray(Charsets.UTF_8),
+                    MAX_DOCK_LAYOUT_BYTES, "dock presentation")
+            }
+        }.onFailure { DiagnosticLog.record("launch.dock.presentation", "", it) }
+    }
+
+    private fun dockBundle(directory: Path, raw: String): Bundle {
+        val attributes = runCatching { parseDockAttributes(raw) }.getOrDefault(linkedMapOf())
+        val height = attributes["dockHeightDp"]?.toIntOrNull()?.takeIf { it in 56..200 } ?: 100
+        val visibleIcons = attributes["visibleIcons"]?.toIntOrNull()?.takeIf { it in 1..64 }
+            ?: calculateDockIconCount(height)
+        val alpha = attributes["backgroundAlpha"]?.toDoubleOrNull()?.takeIf { it in 0.0..1.0 }
+            ?.let { (it * 100.0).roundToInt() } ?: 30
+        val color = attributes["backgroundColor"]?.takeIf(::isSupportedDockColor)
+        val borderColor = attributes["borderColor"]?.takeIf(::isSupportedDockColor) ?: "#FFBAD8E4"
+        val borderAlpha = attributes["borderAlpha"]?.toDoubleOrNull()?.takeIf { it in 0.0..1.0 }
+            ?.let { (it * 100.0).roundToInt() } ?: 50
+        val borderWidth = attributes["borderWidthDp"]?.toFloatOrNull()?.takeIf { it in 0f..8f }
+            ?.roundToInt() ?: 1
+        return Bundle().apply {
+            putString("uri", local.uriFor(directory.toFile()).toString())
+            putString("configXml", raw)
+            putInt("heightDp", height)
+            putInt("visibleIcons", visibleIcons)
+            putInt("backgroundAlpha", alpha)
+            putString("backgroundColor", color)
+            putInt("borderAlpha", borderAlpha)
+            putInt("borderWidthDp", borderWidth)
+            putString("borderColor", borderColor)
+        }
+    }
+
+    private fun saveDockSettings(args: Bundle): Bundle {
+        val directory = dockRoot()
+        val config = directory.resolve(".folder.xml")
+        val expected = requireNotNull(args.getString("expected")) {
+            "Dock settings are unavailable. Reopen the dock and try again."
+        }
+        val current = readSharedFile(config, MAX_DOCK_LAYOUT_BYTES, "dock presentation")
+        check(current == expected) { "Dock settings have changed. Reopen the dock settings and try again." }
+        val attributes = parseDockAttributes(expected)
+        val height = args.getInt("heightDp")
+        val alpha = args.getInt("backgroundAlpha")
+        require(height in 56..200) { "Dock height must be between 56 and 200 dp." }
+        require(alpha in 0..100) { "Dock background opacity must be between 0 and 100%." }
+        val color = args.getString("backgroundColor")
+        require(color == null || isSupportedDockColor(color)) { "Choose a supported dock background color." }
+        val borderAlpha = args.getInt("borderAlpha", attributes["borderAlpha"]?.toDoubleOrNull()
+            ?.takeIf { it in 0.0..1.0 }?.let { (it * 100).roundToInt() } ?: 50)
+        val borderWidth = args.getInt("borderWidthDp", attributes["borderWidthDp"]?.toFloatOrNull()
+            ?.takeIf { it in 0f..8f }?.roundToInt() ?: 1)
+        val borderColor = args.getString("borderColor") ?: attributes["borderColor"] ?: "#FFBAD8E4"
+        require(borderAlpha in 0..100) { "Dock border opacity must be between 0 and 100%." }
+        require(borderWidth in 0..8) { "Dock border width must be between 0 and 8 dp." }
+        require(isSupportedDockColor(borderColor)) { "Choose a supported dock border color." }
+        attributes["version"] = "1"
+        attributes["layout"] = "horizontal"
+        attributes["dockHeightDp"] = height.toString()
+        // Icon capacity follows the current display width and dock height.
+        // Persist automatic sizing so rotation and window resizing are reflected.
+        attributes["visibleIcons"] = "auto"
+        attributes["backgroundAlpha"] = "%.2f".format(java.util.Locale.ROOT, alpha / 100.0)
+        if (color == null) attributes.remove("backgroundColor") else attributes["backgroundColor"] = color
+        attributes["borderAlpha"] = "%.2f".format(java.util.Locale.ROOT, borderAlpha / 100.0)
+        attributes["borderWidthDp"] = borderWidth.toString()
+        attributes["borderColor"] = borderColor
+        val updated = serializeDockAttributes(attributes)
+        replaceSharedFile(config, expected, updated.toByteArray(Charsets.UTF_8), MAX_DOCK_LAYOUT_BYTES, "dock presentation")
+        return dockBundle(directory, updated)
+    }
+
+    private fun parseDockAttributes(raw: String): LinkedHashMap<String, String> {
+        require(raw.toByteArray(Charsets.UTF_8).size <= MAX_DOCK_LAYOUT_BYTES) { "Dock settings are too large." }
+        val parser = Xml.newPullParser().apply {
+            setFeature(XmlPullParser.FEATURE_PROCESS_DOCDECL, false)
+            setInput(StringReader(raw))
+        }
+        require(parser.nextTag() == XmlPullParser.START_TAG && parser.name == "folder") {
+            "Dock settings must have a folder root."
+        }
+        require(parser.getAttributeValue(null, "version") == "1") { "Unsupported dock settings version." }
+        val attributes = LinkedHashMap<String, String>()
+        for (index in 0 until parser.attributeCount) {
+            require(parser.getAttributeNamespace(index).isNullOrEmpty()) {
+                "Dock settings cannot use namespaced attributes."
+            }
+            attributes[parser.getAttributeName(index)] = parser.getAttributeValue(index)
+        }
+        require(parser.nextTag() == XmlPullParser.END_TAG && parser.name == "folder") {
+            "Dock settings cannot contain nested elements."
+        }
+        var event = parser.next()
+        while (event == XmlPullParser.TEXT && parser.isWhitespace) event = parser.next()
+        require(event == XmlPullParser.END_DOCUMENT) { "Dock settings contain extra content." }
+        val layout = attributes["layout"]
+        require(layout == null || layout == "horizontal" || layout == "vertical") { "Dock layout is invalid." }
+        attributes["dockHeightDp"]?.toIntOrNull()?.let {
+            require(it in 56..200) { "Dock height must be between 56 and 200 dp." }
+        }
+        attributes["visibleIcons"]?.let { value ->
+            if (value != "auto") {
+                val count = requireNotNull(value.toIntOrNull()) { "Dock icon count must be numeric or auto." }
+                require(count in 1..64) { "Choose between 1 and 64 visible dock icons, or use auto." }
+            }
+        }
+        attributes["backgroundAlpha"]?.let { value ->
+            val alpha = requireNotNull(value.toDoubleOrNull()) { "Folder background opacity is invalid." }
+            require(alpha in 0.0..1.0) { "Folder background opacity is invalid." }
+        }
+        attributes["backgroundColor"]?.let {
+            require(runCatching { android.graphics.Color.parseColor(it) }.isSuccess) { "Folder background color is invalid." }
+        }
+        attributes["borderAlpha"]?.let { value ->
+            val alpha = requireNotNull(value.toDoubleOrNull()) { "Folder border opacity is invalid." }
+            require(alpha in 0.0..1.0) { "Folder border opacity is invalid." }
+        }
+        attributes["borderColor"]?.let {
+            require(runCatching { android.graphics.Color.parseColor(it) }.isSuccess) { "Folder border color is invalid." }
+        }
+        attributes["borderWidthDp"]?.let { value ->
+            val width = requireNotNull(value.toFloatOrNull()) { "Folder border width is invalid." }
+            require(width in 0f..8f) { "Folder border width must be between 0 and 8 dp." }
+        }
+        attributes["sortBy"]?.let {
+            require(it in setOf("name", "size", "last_used", "type", "modified")) { "Folder sort order is invalid." }
+        }
+        attributes["sortDescending"]?.let {
+            require(it == "true" || it == "false") { "Folder sort direction is invalid." }
+        }
+        return attributes
+    }
+
+    private fun serializeDockAttributes(attributes: Map<String, String>): String =
+        attributes.entries.joinToString(prefix = "<folder ", postfix = "/>" , separator = " ") { (name, value) ->
+            "$name=\"${value.xmlAttributeEscape()}\""
+        }
+
+    private fun String.xmlAttributeEscape(): String = replace("&", "&amp;").replace("\"", "&quot;")
+        .replace("<", "&lt;").replace("\n", "&#10;").replace("\r", "&#13;").replace("\t", "&#9;")
+
+    private fun calculateDockIconCount(heightDp: Int): Int {
+        val density = app.resources.displayMetrics.density.coerceAtLeast(1f)
+        val widthDp = (app.resources.displayMetrics.widthPixels / density).toInt().coerceAtLeast(1)
+        val iconDp = (heightDp - 32).coerceIn(24, 128)
+        return (widthDp / (iconDp + 12)).coerceAtLeast(1)
+    }
+
+    private fun isSupportedDockColor(value: String): Boolean = runCatching {
+        require(value.length <= 32)
+        android.graphics.Color.parseColor(value)
+    }.isSuccess
+
+    private fun dockRoot(): Path = ensureDirectory(launchRoot().resolve("dock"))
+
+    private fun visibleDockEntries(directory: Path): List<Path> =
+        Files.newDirectoryStream(directory).use { entries ->
+            entries.filter { !it.fileName.toString().startsWith(".") }
+                .sortedWith(compareBy<Path> { it.fileName.toString().lowercase(java.util.Locale.ROOT) }
+                    .thenBy { it.fileName.toString() })
+        }
+
+    private fun dockChild(args: Bundle): Path {
+        val uri = Uri.parse(requireNotNull(args.getString("uri")))
+        requireNotNull(local.refForUri(uri)) { "This dock item is no longer available." }
+        val path = local.fileFor(uri).toPath().toAbsolutePath().normalize()
+        val root = dockRoot().toRealPath()
+        check(!Files.isSymbolicLink(path) && Files.exists(path, NOFOLLOW_LINKS) &&
+            path.toRealPath().parent == root
+        ) { "Choose an item directly inside the dock." }
+        return path
+    }
+
+    private fun removeDockEntry(args: Bundle): Bundle {
+        val directory = dockRoot()
+        val source = dockChild(args)
+        check(source.parent == directory) { "Choose an item directly inside the dock." }
+        val removed = ensureDirectory(launchRoot().resolve("removed-dock"))
+        val target = removed.resolve(UUID.randomUUID().toString() + "-" + source.fileName)
+        Files.move(source, target)
+        normalizeDockEntries(directory)
+        return Bundle()
+    }
+
+    private fun moveDockEntry(args: Bundle): Bundle {
+        val directory = dockRoot()
+        val source = dockChild(args)
+        check(source.parent == directory) { "Choose an item directly inside the dock." }
+        val direction = args.getInt("direction")
+        require(direction == -1 || direction == 1) { "Invalid dock direction." }
+        val entries = visibleDockEntries(directory).toMutableList()
+        val index = entries.indexOfFirst { it.toRealPath() == source.toRealPath() }
+        check(index >= 0) { "This dock item has moved or been removed." }
+        val next = index + direction
+        if (next !in entries.indices) return Bundle().apply { putBoolean("changed", false) }
+        val selected = entries.removeAt(index)
+        entries.add(next, selected)
+        normalizeDockEntries(directory, entries)
+        return Bundle().apply { putBoolean("changed", true) }
+    }
+
+    /** Numbered link names are the persistent dock order; labels remain in link metadata. */
+    private fun normalizeDockEntries(directory: Path, entries: List<Path> = visibleDockEntries(directory)) {
+        if (entries.isEmpty()) return
+        data class Staged(val original: Path, val temporary: Path, val finalName: String)
+        val staged = mutableListOf<Staged>()
+        try {
+            entries.forEachIndexed { index, source ->
+                val temporary = directory.resolve(".dock-order-${UUID.randomUUID()}.tmp")
+                Files.move(source, temporary)
+                staged += Staged(source, temporary, orderedDockName(index + 1, source.fileName.toString()))
+            }
+            staged.forEach { item ->
+                Files.move(item.temporary, directory.resolve(item.finalName))
+            }
+        } catch (failure: Exception) {
+            // Put every item back under its original name if any final rename fails.
+            staged.forEach { item ->
+                val final = directory.resolve(item.finalName)
+                if (!Files.exists(item.temporary, NOFOLLOW_LINKS) && Files.exists(final, NOFOLLOW_LINKS)) {
+                    runCatching { Files.move(final, item.temporary) }
+                }
+            }
+            staged.asReversed().forEach { item ->
+                if (Files.exists(item.temporary, NOFOLLOW_LINKS) &&
+                    !Files.exists(item.original, NOFOLLOW_LINKS)
+                ) runCatching { Files.move(item.temporary, item.original) }
+            }
+            throw failure
+        }
+    }
+
+    private fun orderedDockName(number: Int, originalName: String): String {
+        val ordinal = "%02d".format(java.util.Locale.ROOT, number)
+        if (originalName.endsWith(".iflink", ignoreCase = true)) {
+            val pin = Regex("([0-9a-fA-F-]{36})\\.iflink$", RegexOption.IGNORE_CASE)
+                .find(originalName)?.groupValues?.get(1)
+            return if (pin != null) "$ordinal $pin.iflink" else "$ordinal.iflink"
+        }
+        val base = originalName.replace(Regex("^\\d{2,}(?:\\s+|(?=\\.))"), "")
+            .ifBlank { originalName }
+        return "$ordinal $base"
+    }
+
+    private fun dockAppendName(directory: Path, originalName: String): String {
+        normalizeDockEntries(directory)
+        return orderedDockName(visibleDockEntries(directory).size + 1, originalName)
     }
 
     private fun seedDock(directory: Path) {
@@ -226,7 +524,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
 
         fun add(label: String, target: String) {
             if (used.size >= 5 || !used.add(target)) return
-            val file = directory.resolve("%02d %s.iflink".format(java.util.Locale.ROOT, used.size, label))
+            val file = directory.resolve("%02d.iflink".format(java.util.Locale.ROOT, used.size))
             val link = FileShortcut(AppsUri.appUri(target, "").toString(), label)
             Files.write(file, link.encode().toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
         }
@@ -345,20 +643,31 @@ internal class LaunchProgramsBroker(private val app: Context) {
             .appendPath(packageName).appendPath(shortcutId).appendQueryParameter("pin", pin).build()
         val shortcut = ShortcutInfo(target.toString(), displayNameOverride = label, iconBase64 = icon)
         val safeLabel = label.filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim().take(38).ifBlank { "Shortcut" }
-        val name = "90 $safeLabel $pin.iflink"
+        val name = if (desktop == null) dockAppendName(path, "$safeLabel $pin.iflink") else "$safeLabel $pin.iflink"
         Files.write(path.resolve(name), shortcut.toJson().toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
+        if (desktop == null) normalizeDockEntries(path)
         return Bundle().apply { putString("pin", "$pin/$name") }
     }
 
     private fun removePin(reference: String, desktop: Path? = null): Bundle {
         val (pin, name) = reference.split('/', limit = 2).also { require(it.size == 2) }
         require(UUID.fromString(pin).toString() == pin && !name.contains('/') && name.endsWith(" $pin.iflink"))
-        val path = (desktop ?: ensureDirectory(launchRoot().resolve("dock"))).resolve(name)
-        if (Files.isRegularFile(path, NOFOLLOW_LINKS)) {
-            val link = readBounded(path, FileShortcut.MAX_BYTES)?.let(FileShortcut::decode)
-            val uri = link?.targetUri?.let(Uri::parse)
+        val path = if (desktop != null) desktop.resolve(name) else {
+            visibleDockEntries(dockRoot()).firstOrNull { candidate ->
+                runCatching {
+                    val shortcut = readBounded(candidate, FileShortcut.MAX_BYTES)?.let(ShortcutInfo::fromJson)
+                    Uri.parse(shortcut?.targetUri).getQueryParameter("pin") == pin
+                }.getOrDefault(false)
+            }
+        }
+        if (path != null && Files.isRegularFile(path, NOFOLLOW_LINKS)) {
+            val shortcut = runCatching {
+                readBounded(path, FileShortcut.MAX_BYTES)?.let(ShortcutInfo::fromJson)
+            }.getOrNull()
+            val uri = shortcut?.targetUri?.let(Uri::parse)
             if (uri?.scheme == PIN_SCHEME && uri.getQueryParameter("pin") == pin) Files.deleteIfExists(path)
         }
+        if (desktop == null) normalizeDockEntries(dockRoot())
         return Bundle()
     }
 
@@ -368,9 +677,87 @@ internal class LaunchProgramsBroker(private val app: Context) {
         putString("layout", readSharedFile(workspacePath(), MAX_LAYOUT_BYTES, "workspace layout"))
     }
 
-    private fun desktopRoot(): Path {
+    private fun desktopRoot(): Path = synchronized(desktopMigrationLock) {
         check(local.hasAccess()) { "Give InfiniFolder access to shared storage to open the desktop." }
-        return ensureDirectory(ensureDirectory(local.store.root.toPath().toRealPath().resolve("infini")).resolve("desktop"))
+        val infini = ensureDirectory(local.store.root.toPath().toRealPath().resolve("infini"))
+        val launch = ensureDirectory(infini.resolve("launch"))
+        val legacyRoot = infini.resolve("desktop")
+        val root = launch.resolve("desktop")
+        if (Files.isDirectory(legacyRoot, NOFOLLOW_LINKS) && Files.notExists(root, NOFOLLOW_LINKS)) {
+            try {
+                // Same-volume rename preserves workspaces and their desktop metadata as-is.
+                Files.move(legacyRoot, root)
+            } catch (_: FileAlreadyExistsException) {
+                // A concurrent launcher created the new location; merge without replacing it.
+            }
+        }
+        val destination = ensureDirectory(root)
+        if (Files.isDirectory(legacyRoot, NOFOLLOW_LINKS)) {
+            migrateLegacyDesktopContents(legacyRoot, destination)
+        }
+        destination
+    }
+
+    /** Move old workspaces into Launch without overwriting a workspace created at the new path. */
+    private fun migrateLegacyDesktopContents(legacyRoot: Path, destination: Path) {
+        if (legacyRoot.toRealPath() != legacyRoot) return
+        val legacyActivePath = legacyRoot.resolve(".active")
+        val legacyActive = if (Files.isRegularFile(legacyActivePath, NOFOLLOW_LINKS)) {
+            runCatching { readBounded(legacyActivePath, 1024)?.trim() }.getOrNull()
+        } else null
+        val movedNames = mutableMapOf<String, String>()
+        val workspaces = Files.newDirectoryStream(legacyRoot).use { entries ->
+            entries.filter { path ->
+                path.fileName.toString() != ".active" &&
+                    !path.fileName.toString().startsWith(".") &&
+                    Files.isDirectory(path, NOFOLLOW_LINKS) && path.toRealPath() == path
+            }.sortedBy { it.fileName.toString().lowercase(java.util.Locale.ROOT) }
+        }
+        for (workspace in workspaces) {
+            val oldName = workspace.fileName.toString()
+            if (runCatching { requireDesktopName(oldName) }.isFailure) continue
+            val name = if (Files.notExists(destination.resolve(oldName), NOFOLLOW_LINKS)) oldName
+                else uniqueMigratedDesktopName(destination, oldName)
+            Files.move(workspace, destination.resolve(name))
+            movedNames[oldName] = name
+        }
+
+        val activePath = destination.resolve(".active")
+        val mappedLegacyActive = legacyActive?.let { oldName ->
+            movedNames[oldName] ?: oldName.takeIf { candidate ->
+                runCatching { requireDesktopName(candidate) }.isSuccess &&
+                    Files.isDirectory(destination.resolve(candidate), NOFOLLOW_LINKS)
+            } ?: runCatching {
+                Files.newDirectoryStream(destination).use { matches ->
+                    matches.firstOrNull {
+                        it.fileName.toString().startsWith("$oldName (imported") &&
+                            Files.isDirectory(it, NOFOLLOW_LINKS)
+                    }?.fileName?.toString()
+                }
+            }.getOrNull()
+        }
+        if (Files.notExists(activePath, NOFOLLOW_LINKS) && !mappedLegacyActive.isNullOrBlank()) {
+            runCatching {
+                Files.write(activePath, mappedLegacyActive.toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
+            }
+        }
+        if (Files.isRegularFile(activePath, NOFOLLOW_LINKS)) {
+            if (mappedLegacyActive != null && Files.isRegularFile(legacyActivePath, NOFOLLOW_LINKS)) {
+                Files.deleteIfExists(legacyActivePath)
+            }
+            // Leave any unexpected root files in place; remove only a fully drained legacy folder.
+            runCatching { Files.delete(legacyRoot) }
+        }
+    }
+
+    private fun uniqueMigratedDesktopName(root: Path, original: String): String {
+        for (index in 1..10_000) {
+            val suffix = if (index == 1) " (imported)" else " (imported $index)"
+            val base = original.take((120 - suffix.length).coerceAtLeast(1)).trimEnd().ifBlank { "Workspace" }
+            val candidate = base + suffix
+            if (Files.notExists(root.resolve(candidate), NOFOLLOW_LINKS)) return candidate
+        }
+        error("Could not preserve a legacy workspace because its name is already in use.")
     }
 
     private fun requireDesktopName(name: String) {
@@ -452,6 +839,8 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 putString("label", link?.displayNameOverride?.take(200)?.takeIf(String::isNotBlank) ?: filename)
                 putString("mime", com.infinifolder.mime.MimeRegistry.guess(filename))
                 putBoolean("folder", Files.isDirectory(file, NOFOLLOW_LINKS) || link?.targetIsDirectory == true)
+                putBoolean("isLink", Files.isSymbolicLink(file) || ShortcutInfo.isShortcut(
+                    filename, com.infinifolder.mime.MimeRegistry.guess(filename)))
                 putString("package", pkg)
                 if (target?.scheme == PIN_SCHEME) putString("shortcutId", target.pathSegments.getOrNull(1))
             }
@@ -529,9 +918,11 @@ internal class LaunchProgramsBroker(private val app: Context) {
         val entryPath = desktopChild(directory, filename)
         val source = local.uriFor(entryPath.toFile())
         val target = resolveOpenTarget(source)
-        if (AppsUri.isAppUri(target) || (target.scheme == PIN_SCHEME && target.authority == "shortcut")) {
+        if (AppsUri.isAppUri(target)) {
+            StorageRuntime.get(app).provider.refForUri(target)?.let { ResourceUsageHistory.record(app, it) }
             return openSelection(source, "")
         }
+        if (target.scheme == PIN_SCHEME && target.authority == "shortcut") return openSelection(source, "")
 
         val provider = StorageRuntime.get(app).provider
         val ref = provider.refForUri(target) ?: return openSelection(source, "")
@@ -541,12 +932,16 @@ internal class LaunchProgramsBroker(private val app: Context) {
             is ProviderResult.Unsupported -> return openSelection(source, "")
         }
         // Directories and directory shortcuts keep Folder's floating-window behavior.
-        if (resource.metadata.isDirectory) return openSelection(source, "")
+        if (resource.metadata.isDirectory) {
+            ResourceUsageHistory.record(app, ref)
+            return openSelection(source, "")
+        }
         return launchDesktopFile(resource)
     }
 
     /** Open a desktop file in its viewer without first displaying Folder's browser. */
     private fun launchDesktopFile(entry: ResourceEntry): Bundle {
+        ResourceUsageHistory.record(app, entry.ref)
         val name = entry.metadata.name
         val mime = MimeRegistry.effective(name, entry.metadata.mimeType)
         val defaults = ExternalAppDefaults(app)
@@ -771,11 +1166,28 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 managedTreeFor(local.fileFor(destination).toPath())
             }
             val desktopTree = desktopRoot().toRealPath()
-            val moved = moveManagedItem(source, destination) { destinationPath ->
-                if (destinationTree == desktopTree &&
-                    destinationPath.parent?.toRealPath() == desktopTree
-                ) requireDesktopRoom(destinationPath)
+            val dockTree = dockRoot().toRealPath()
+            val destinationPath = local.refForUri(destination)?.let {
+                runCatching { local.fileFor(destination).toPath().toRealPath() }.getOrNull()
             }
+            if (args.getBoolean("createDockShortcutForNonLinks") &&
+                destinationPath == dockTree && !isStorageLink(source)
+            ) {
+                val link = createFileShortcut(source, destination)
+                val linkPath = local.fileFor(link.uri).toPath()
+                insertDockEntry(dockTree, linkPath, target?.dockPosition)
+                return Bundle().apply { putBoolean("desktopChanged", true) }
+            }
+            val moved = moveManagedItem(
+                source,
+                destination,
+                beforeMove = { destinationPath ->
+                    if (destinationTree == desktopTree &&
+                        destinationPath.parent?.toRealPath() == desktopTree
+                    ) requireDesktopRoom(destinationPath)
+                },
+                dockPosition = target?.dockPosition,
+            )
             if (moved != null) {
                 local.refForUri(source)?.let { clearDesktopPlacement(local.fileFor(source).toPath(), moved) }
                 return Bundle().apply { putBoolean("desktopChanged", true) }
@@ -820,7 +1232,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
             saveDesktopDrop(path, expected, layout, desktopEntry, column, row)
             return Bundle().apply { putBoolean("desktopChanged", true) }
         }
-        val moved = moveManagedItem(source, destination) { requireDesktopRoom(directory) }
+        val moved = moveManagedItem(source, destination, beforeMove = { requireDesktopRoom(directory) })
         val target = if (moved != null) {
             local.refForUri(source)?.let { clearDesktopPlacement(local.fileFor(source).toPath(), moved) }
             moved.toFile()
@@ -835,19 +1247,43 @@ internal class LaunchProgramsBroker(private val app: Context) {
         return Bundle().apply { putBoolean("desktopChanged", true) }
     }
 
+    private fun isStorageLink(uri: Uri): Boolean = runCatching {
+        val provider = StorageRuntime.get(app).provider
+        val ref = provider.refForUri(uri) ?: return@runCatching false
+        val entry = (provider.stat(ref) as? ProviderResult.Success)?.value ?: return@runCatching false
+        LinkResolver.kind(entry.metadata) != null
+    }.getOrDefault(false)
+
+    private fun insertDockEntry(directory: Path, entry: Path, position: Int?) {
+        val dock = directory.toRealPath()
+        val realEntry = entry.toRealPath()
+        require(realEntry.parent == dock) { "The new link is not directly inside the dock." }
+        val entries = visibleDockEntries(directory).toMutableList()
+        val entryPath = entry.toAbsolutePath().normalize()
+        val index = entries.indexOfFirst { it.toAbsolutePath().normalize() == entryPath }
+        check(index >= 0) { "The new dock link is no longer available." }
+        val item = entries.removeAt(index)
+        entries.add(position?.coerceIn(0, entries.size) ?: entries.size, item)
+        normalizeDockEntries(directory, entries)
+    }
+
     /** Moves only between InfiniLaunch-managed trees; other Folder drops keep Folder's policy. */
     private fun moveManagedItem(
         source: Uri,
         destination: Uri,
         beforeMove: (Path) -> Unit = {},
+        dockPosition: Int? = null,
     ): Path? {
         if (local.refForUri(source) == null || local.refForUri(destination) == null) return null
         val sourcePath = local.fileFor(source).toPath().toAbsolutePath().normalize()
         val requestedDestination = local.fileFor(destination).toPath().toAbsolutePath().normalize()
         val sourceTree = managedTreeFor(sourcePath) ?: return null
         val destinationTree = managedTreeFor(requestedDestination) ?: return null
-        check(sourceTree == programsRoot().toRealPath() || sourceTree == desktopRoot().toRealPath())
-        check(destinationTree == programsRoot().toRealPath() || destinationTree == desktopRoot().toRealPath())
+        val programsTree = programsRoot().toRealPath()
+        val desktopTree = desktopRoot().toRealPath()
+        val dockTree = dockRoot().toRealPath()
+        check(sourceTree == programsTree || sourceTree == desktopTree || sourceTree == dockTree)
+        check(destinationTree == programsTree || destinationTree == desktopTree || destinationTree == dockTree)
         val sourceReal = sourcePath.toRealPath()
         val destinationDirectory = requestedDestination.toRealPath()
         require(Files.isDirectory(destinationDirectory, NOFOLLOW_LINKS)) { "The drop destination is not a folder." }
@@ -856,17 +1292,61 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 "A folder cannot be moved into itself or its subfolders."
             }
         }
-        if (sourceReal.parent == destinationDirectory) return sourcePath
+        val dockingAtRoot = destinationDirectory == dockTree
+        if (sourceReal.parent == destinationDirectory) {
+            if (dockingAtRoot && dockPosition != null) {
+                val entries = visibleDockEntries(dockTree).toMutableList()
+                val sourceIndex = entries.indexOfFirst { it.toRealPath() == sourceReal }
+                if (sourceIndex >= 0) {
+                    val item = entries.removeAt(sourceIndex)
+                    val targetIndex = (dockPosition - if (dockPosition > sourceIndex) 1 else 0)
+                        .coerceIn(0, entries.size)
+                    entries.add(targetIndex, item)
+                    if (targetIndex != sourceIndex) {
+                        normalizeDockEntries(dockTree, entries)
+                        return dockTree.resolve(orderedDockName(targetIndex + 1, sourcePath.fileName.toString()))
+                    }
+                }
+            }
+            return sourcePath
+        }
         beforeMove(destinationDirectory)
-        val target = destinationDirectory.resolve(sourcePath.fileName)
+        val targetName = if (dockingAtRoot) {
+            dockAppendName(destinationDirectory, sourcePath.fileName.toString())
+        } else uniqueMoveName(destinationDirectory, sourcePath.fileName.toString())
+        val target = destinationDirectory.resolve(targetName)
         Files.move(sourcePath, target)
+        if (dockingAtRoot) {
+            val entries = visibleDockEntries(dockTree).toMutableList()
+            val inserted = entries.indexOfFirst { it.toRealPath() == target.toRealPath() }
+            if (inserted >= 0) {
+                val item = entries.removeAt(inserted)
+                entries.add(dockPosition?.coerceIn(0, entries.size) ?: entries.size, item)
+            }
+            normalizeDockEntries(dockTree, entries)
+            return dockTree.resolve(orderedDockName(entries.indexOf(target) + 1, sourcePath.fileName.toString()))
+        }
+        if (sourceReal.parent == dockTree) normalizeDockEntries(dockTree)
         return target
+    }
+
+    private fun uniqueMoveName(directory: Path, originalName: String): String {
+        if (!Files.exists(directory.resolve(originalName), NOFOLLOW_LINKS)) return originalName
+        val dot = originalName.lastIndexOf('.').takeIf { it > 0 } ?: originalName.length
+        val stem = originalName.substring(0, dot)
+        val suffix = originalName.substring(dot)
+        var index = 2
+        while (true) {
+            val candidate = "$stem ($index)$suffix"
+            if (!Files.exists(directory.resolve(candidate), NOFOLLOW_LINKS)) return candidate
+            index++
+        }
     }
 
     private fun managedTreeFor(path: Path): Path? {
         if (!Files.exists(path, NOFOLLOW_LINKS) || Files.isSymbolicLink(path)) return null
         val real = path.toRealPath()
-        return listOf(programsRoot().toRealPath(), desktopRoot().toRealPath())
+        return listOf(programsRoot().toRealPath(), desktopRoot().toRealPath(), dockRoot().toRealPath())
             .firstOrNull { real.startsWith(it) }
     }
 
@@ -1393,9 +1873,16 @@ internal class LaunchProgramsBroker(private val app: Context) {
             "rom", "bin", "iso", "cue", "chd", "m3u",
         )
         private const val DEFAULT_DOCK_LAYOUT =
-            """<folder version="1" layout="horizontal" visibleIcons="5" backgroundAlpha="0.20"/>"""
-        private const val LEGACY_DOCK_LAYOUT =
-            """<folder version="1" layout="horizontal" visibleIcons="5" backgroundAlpha="0.70"/>"""
+            """<folder version="1" layout="horizontal" visibleIcons="auto" dockHeightDp="100" backgroundColor="#FF42243D" backgroundAlpha="0.30" borderColor="#FFBAD8E4" borderAlpha="0.50" borderWidthDp="1" animateMoves="true"/>"""
+        private val LEGACY_DOCK_LAYOUTS = listOf(
+            """<folder version="1" layout="horizontal" visibleIcons="auto" dockHeightDp="100" backgroundAlpha="0.20" animateMoves="true"/>""",
+            """<folder version="1" layout="horizontal" visibleIcons="5" dockHeightDp="78" backgroundAlpha="0.20" animateMoves="true"/>""",
+            """<folder version="1" layout="horizontal" visibleIcons="5" backgroundAlpha="0.70"/>""",
+            """<folder version="1" layout="horizontal" visibleIcons="5" backgroundAlpha="0.20"/>""",
+            """<folder version="1" layout="horizontal" visibleIcons="5" backgroundAlpha="0.70" animateMoves="true"/>""",
+            """<folder version="1" layout="horizontal" visibleIcons="5" backgroundAlpha="0.20" animateMoves="true"/>""",
+        )
+        private const val MAX_DOCK_LAYOUT_BYTES = 4096
         private const val PIN_SCHEME = "infinilaunch-shortcut"
         private val launchRequest = AtomicInteger()
         private const val VERSION = 1

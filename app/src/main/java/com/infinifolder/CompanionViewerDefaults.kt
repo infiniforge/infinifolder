@@ -184,16 +184,18 @@ internal object CompanionViewerDefaults {
         if (isMeshType(name, mime)) return mesh
         val targets = matchingHandlers(name, mime).mapNotNull { it.viewerTarget() }.toSet()
         val type = MediaTypeDetector.detect(name, mime)
-        // A visual image parser outranks a source-text capability. Infinifolder
-        // remains the image owner; Scribe's text view stays in the long-press menu.
-        if (type == MediaType.IMAGE && ViewerTarget.INFINIFOLDER in targets) return null
+        // Explicit audio/playlist identities outrank ambiguous image suffixes such
+        // as RECOIL's Atari .pls image and broad image decoder candidates.
+        if (ArchiveFormats.isPlaylist(name, mime) || type in setOf(MediaType.AUDIO, MediaType.VIDEO) ||
+            AudioIconFormats.isAudio(MimeRegistry.guess(name))) return media
         // For overlapping ANSI playback and source-text handlers, the media app
         // owns normal open; Scribe remains available as the long-press fallback.
         if (ViewerTarget.INFINIMEDIA in targets && ViewerTarget.INFINISCRIBE in targets) return media
         if (ViewerTarget.INFINIMEDIA in targets && ViewerTarget.INFINIFOLDER !in targets) return media
+        // A visual image parser outranks a source-text capability. Infinifolder
+        // remains the image owner; Scribe's text view stays in the long-press menu.
+        if (type == MediaType.IMAGE && ViewerTarget.INFINIFOLDER in targets) return null
         if (name.endsWith(".mindnodetouch", true) || mime == "application/x-mindnode-touch") return scribe
-        if (ArchiveFormats.isPlaylist(name, mime) || type in setOf(MediaType.AUDIO, MediaType.VIDEO) ||
-            AudioIconFormats.isAudio(MimeRegistry.guess(name))) return media
         return scribe.takeIf { isScribeType(type) }
     }
 

@@ -20,6 +20,18 @@ def collectThirdPartyNotices = tasks.register('collectThirdPartyNotices') {
             def coordinate = artifact.id.componentIdentifier.displayName
             inventory.add(coordinate)
             def artifactRoot = new File(destination, 'third-party/dependencies/' + coordinate.replaceAll('[^a-zA-Z0-9._-]', '_'))
+            if (artifact.file.isDirectory()) {
+                artifact.file.eachFileRecurse { entry ->
+                    def name = entry.name.toUpperCase(Locale.ROOT)
+                    if (entry.isFile() && !name.endsWith('.CLASS') && (name.startsWith('LICENSE') || name.startsWith('NOTICE') || name.startsWith('COPYING'))) {
+                        def relative = artifact.file.toPath().relativize(entry.toPath()).toString()
+                        def target = new File(artifactRoot, relative)
+                        if (!target.canonicalFile.toPath().startsWith(artifactRoot.canonicalFile.toPath())) throw new GradleException('Unsafe notice path')
+                        target.parentFile.mkdirs()
+                        target.bytes = entry.bytes
+                    }
+                }
+            }
             if (artifact.file.name.endsWith('.jar') || artifact.file.name.endsWith('.aar')) {
                 new ZipFile(artifact.file).withCloseable { zip ->
                     zip.entries().each { entry ->

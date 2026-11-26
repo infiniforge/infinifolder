@@ -7,7 +7,7 @@
     },
     "libinfinicanvas": {
       "url": "https://github.com/infiniforge/libinfinicanvas.git",
-      "commit": "93c617ef715c3de9a9bf3ef750c3653f142eb28d"
+      "commit": "8f3d4ed5d8026d09bc42601d64a4b1f616c32768"
     },
     "libinfinicore": {
       "url": "https://github.com/infiniforge/libinfinicore.git",

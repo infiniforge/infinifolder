@@ -18,7 +18,7 @@ The client calls it off the main thread.
 | `desktop` | None. | Active workspace name, layout, workspace names, and direct file launchers. |
 | `desktop-entry-appearance` | Workspace `name`, direct-child `entry`, and requested `iconSize` in pixels. | The same resolved label, icon bitmap (bounded to 192 pixels per side for Binder transport), fallback glyph, MIME type, and directory flag used by InfiniFolder file cards. |
 | `select-desktop`, `create-desktop` | Workspace `name`. | Selects or creates a workspace and returns the desktop listing. |
-| `save-desktop` | Workspace `name`, previous `expected` settings, and replacement `layout` JSON. | Saves `.desktop.json` atomically when the previous file matches. |
+| `save-desktop` | Workspace `name`, previous `expected` settings, and replacement `layout` JSON. | Saves `.desktop.json` atomically when the previous file matches. Grid-bounded widget and launcher placements may overlap. Optional `layerOrder` is preserved as an InfiniLaunch-owned bottom-to-top list. |
 | `open-desktop-entry` | Workspace `name` and optional direct-child `entry`. | Resolves an item for foreground opening. App links and pinned shortcuts start directly. Regular files are handed to their selected or matching viewer with a temporary read grant; supported InfiniPlay ROM formats go directly to Play. Folder-owned viewers launch directly as well. Desktop folders and directory shortcuts use Folder’s floating-container workflow. Omit the entry to browse the workspace in Folder. |
 | `create-desktop-folder` | Workspace `name` and child `folder`. | Creates a real directory inside the workspace. |
 | `transfer-desktop-entry` | Workspace `name`, source `entry`, optional direct-child `destination`, and `move` boolean, and optional `home-callback` Binder. | Returns an immutable, one-shot activity launch for Folder's transfer workflow. Omit the destination to choose one in Folder. |
@@ -30,12 +30,24 @@ The client calls it off the main thread.
 | `pin-desktop-shortcut` | Android publisher `package`, `shortcutId`, `label`, and optional PNG `icon` in Base64. | Writes a real shortcut into the active workspace and returns its `workspace` and `pin` reference. |
 | `remove-desktop-pin` | Workspace `name` and `pin` reference. | Rolls back the exact link when Android rejects the pin request. |
 | `workspace` | None. | Legacy shared `layout` JSON string when the file exists. |
-| `save-workspace` | Previous `expected` layout string or null for a new file, and replacement `layout` JSON. | Saves atomically if the previous file has not changed. |
+| `save-workspace` | Previous `expected` layout string or null for a new file, and replacement `layout` JSON. | Saves atomically if the previous file has not changed, with the same overlap acceptance as `save-desktop`. |
 | `open-selection` | `selection` is the granted URI from the embedded browser. | Returns an application package, an Android shortcut package and ID, or a one-shot activity `PendingIntent`. The visible launcher initiates opening. |
 | `pin-shortcut` | Android publisher `package`, `shortcutId`, `label`, and optional PNG `icon` in Base64. | Creates a dock link and returns its opaque `pin` reference. |
 | `remove-pin` | `pin` reference from the create call. | Rolls back the exact newly created link if the Android pin request fails. |
 | `sync` | None. | No notice for a quiet pass, or `noticeId`, parallel `labels` and `folders` string lists with actual Programs or desktop locations, and `category` only when every reported app is in the same non-root Programs location. |
 | `acknowledge` | `noticeId`. | Clears a matching pending notice. The same request can be repeated. |
+
+Workspace placements may include optional `columnOffsetHalf` and
+`rowOffsetHalf` integers. Each value is `0` at the normal cell edge or `1` at
+the half-cell position; widths and heights remain whole-cell spans. InfiniFolder
+validates the offsets against the grid and stores them unchanged.
+
+Workspace layout JSON may include an optional top-level `layerOrder` array.
+InfiniFolder stores it unchanged and does not interpret it. InfiniLaunch lists
+records from back to front using `{"type":"programs"}`, `{"type":"clock"}`,
+`{"type":"app-widget","binding":N}`, or
+`{"type":"launcher","file":"name"}`. Missing records default to the
+remaining items in layout order for older documents.
 
 The Home callback is a Binder handle, not a `ResultReceiver` Parcelable, so the
 contract does not require either app to load the other app's classes. Its

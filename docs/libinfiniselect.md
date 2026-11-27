@@ -113,7 +113,9 @@ The public selection provider retains LIST_DIRECTORY for bounded/paged JSON
 metadata and SHORTCUT_COLLECTION for caller-scoped directory/link operations.
 These are independent non-UI APIs; the embedded browser does not use JSON to
 rebuild a viewer. Folder owns storage permissions, credentials, file listing and
-artwork. The listing API remains available for the deferred playlist work.
+artwork. InfiniMedia uses LIST_DIRECTORY through `FolderStorage.list` after Folder
+hands it a directory URI; Media owns recursive media filtering, alphabetical queue
+assembly and playback state.
 
 InfiniFolder 0.1.9 accepts the optional embedded `lockRoot` flag supplied by
 InfiniSelect's `open(directory, label, lockToDirectory = true)`. The configured

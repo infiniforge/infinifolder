@@ -30,8 +30,10 @@ runtime or build dependency of a consumer.
 `libinfiniselect` is the client-facing API. It preserves a resource's
 `authoritativeUri` separately from the current Android `contentUri`, handles
 Android grants, and can resolve supported authoritative locations through
-Infinifolder's provider. Infinifolder remains the owner of remote/container
-schemes, credentials, and backend implementation.
+Infinifolder's provider. Its paged directory-listing API lets InfiniMedia receive a
+directory identity and enumerate supported media without Folder constructing a
+playlist. Infinifolder remains the owner of remote/container schemes, credentials,
+and backend implementation.
 
 Current `libinfiniselect` application consumers are Infinifolder, Infinimedia,
 and Infiniscribe. Media and Scribe also retain local-file and Android SAF

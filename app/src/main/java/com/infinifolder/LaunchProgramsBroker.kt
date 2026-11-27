@@ -1517,7 +1517,6 @@ internal class LaunchProgramsBroker(private val app: Context) {
         val columns = grid?.getInt("columns") ?: 6
         val rows = grid?.getInt("rows") ?: 4
         require(columns in 3..12 && rows in 1..MAX_WORKSPACE_ROWS) { "Unsupported workspace grid size" }
-        val occupied = mutableSetOf<Int>()
         val widgets = document.getJSONArray("widgets")
         require(widgets.length() <= 14) { "Too many workspace items" }
         val seen = mutableSetOf<String>()
@@ -1532,18 +1531,15 @@ internal class LaunchProgramsBroker(private val app: Context) {
         fun checkPlacement(widget: JSONObject, minimum: Int) {
             val x = widget.getInt("column")
             val y = widget.getInt("row")
+            val xHalf = widget.optInt("columnOffsetHalf", 0)
+            val yHalf = widget.optInt("rowOffsetHalf", 0)
             val width = widget.getInt("width")
             val height = widget.getInt("height")
-            require(x in 0 until columns && y in 0 until rows && width in minimum..columns &&
-                height in minOf(minimum, rows)..rows && x + width <= columns && y + height <= rows
+            require(xHalf in 0..1 && yHalf in 0..1 && x in 0 until columns && y in 0 until rows &&
+                width in minimum..columns && height in minOf(minimum, rows)..rows &&
+                width * 2 <= columns * 2 - (x * 2 + xHalf) &&
+                height * 2 <= rows * 2 - (y * 2 + yHalf)
             ) { "Widget is outside the workspace grid" }
-            if (grid != null) {
-                for (row in y until y + height) {
-                    for (column in x until x + width) {
-                        require(occupied.add(row * columns + column)) { "Workspace widgets overlap" }
-                    }
-                }
-            }
         }
         for (index in 0 until widgets.length()) {
             val widget = widgets.getJSONObject(index)

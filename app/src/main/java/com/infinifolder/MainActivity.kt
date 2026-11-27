@@ -2048,51 +2048,18 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }
     }
 
-    /** Queue every supported media item beside the selected file, placing cover art first. */
+    /** Hand a directory identity to InfiniMedia; the player owns recursive queue assembly. */
     private fun queueAllMediaInFolder(folderUri: Uri) {
-        io.execute {
-            val siblings = runCatching { MediaSourceAdapter.listFolder(this@MainActivity, folderUri) }
-                .getOrElse { error ->
-                    runOnUiThread {
-                        Toast.makeText(this@MainActivity,
-                            "Could not read media from this folder: ${error.message ?: "unavailable"}", Toast.LENGTH_LONG).show()
-                    }
-                    return@execute
-                }
-            fun isSupportedMedia(resource: ResourceEntry): Boolean =
-                !resource.metadata.isDirectory && !resource.metadata.isSymbolicLink &&
-                    !resource.metadata.isBrokenLink && resource.metadata.canRead &&
-                    MediaTypeDetector.detect(resource.metadata.name, resource.metadata.mimeType) in
-                        setOf(MediaType.AUDIO, MediaType.VIDEO, MediaType.IMAGE)
-            fun isCoverImage(resource: ResourceEntry): Boolean =
-                resource.metadata.name.startsWith("cover.", ignoreCase = true) &&
-                    MediaTypeDetector.detect(resource.metadata.name, resource.metadata.mimeType) == MediaType.IMAGE
-            val ordered = siblings.filter(::isSupportedMedia).sortedWith(compareBy<ResourceEntry>(
-                { !isCoverImage(it) },
-                { it.metadata.name.lowercase(Locale.ROOT) },
-                { it.metadata.name },
-            ))
-            if (ordered.isEmpty()) {
-                runOnUiThread {
-                    Toast.makeText(this@MainActivity, "No supported media found in this folder", Toast.LENGTH_SHORT).show()
-                }
-            } else {
-                runOnUiThread {
-                    if (!isFinishing && !isDestroyed) launchMediaEntriesInInfiniMedia(ordered,
-                        "Media from ${folderUri.lastPathSegment.orEmpty()}")
-                }
-            }
-        }
+        launchMediaDirectoryInInfiniMedia(folderUri,
+            "Media from ${folderUri.lastPathSegment.orEmpty()}")
     }
 
-    /** Recursively queue supported media from a folder, archive, or browsable filesystem image. */
+    /** Ask InfiniMedia to enumerate a folder or browsable container through libinfiniselect. */
     private fun playContainerMediaInMedia(entry: ResourceEntry, entryIsInsideArchive: Boolean) {
-        val loadingToken = beginEntryActionLoading("Finding media in ${entry.metadata.name}…") ?: return
+        val loadingToken = beginEntryActionLoading("Opening ${entry.metadata.name} in InfiniMedia…") ?: return
         io.execute {
-            var firstFailure: Throwable? = null
-            val media = mutableListOf<Pair<String, ResourceEntry>>()
-            try {
-                val rootUri = when {
+            val directory = runCatching {
+                when {
                     entry.metadata.isDirectory -> entry.uri
                     entryIsInsideArchive -> {
                         val cached = archiveProvider.extractToCache(entry.uri, entry.metadata.name)
@@ -2100,66 +2067,57 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     }
                     else -> ArchiveUri.toArchiveUri(entry.uri)
                 }
-                val pending = java.util.ArrayDeque<Pair<Uri, String>>()
-                val visited = mutableSetOf<String>()
-                pending.add(rootUri to "")
-                while (pending.isNotEmpty()) {
-                    val (folderUri, relativePath) = pending.removeFirst()
-                    if (!visited.add(folderUri.toString())) continue
-                    val unsortedChildren = try {
-                        MediaSourceAdapter.listFolder(this@MainActivity, folderUri)
-                    } catch (error: Throwable) {
-                        if (firstFailure == null) firstFailure = error
-                        continue
-                    }
-                    val children = unsortedChildren.sortedWith(Comparator { left, right ->
-                        val insensitive = left.metadata.name.compareTo(right.metadata.name, ignoreCase = true)
-                        if (insensitive != 0) insensitive else left.metadata.name.compareTo(right.metadata.name)
-                    })
-                    for (child in children) {
-                        val childPath = if (relativePath.isEmpty()) child.metadata.name else "$relativePath/${child.metadata.name}"
-                        if (child.metadata.isDirectory) {
-                            // Do not follow links: they can point outside the container or create cycles.
-                            if (!child.metadata.isSymbolicLink && !child.metadata.isBrokenLink && child.metadata.canRead) {
-                                pending.add(child.uri to childPath)
-                            }
-                        } else if (!child.metadata.isSymbolicLink && !child.metadata.isBrokenLink && child.metadata.canRead &&
-                            MediaTypeDetector.detect(child.metadata.name, child.metadata.mimeType) in
-                                setOf(MediaType.AUDIO, MediaType.VIDEO, MediaType.IMAGE)) {
-                            media.add(childPath to child)
-                        }
-                    }
+            }.getOrElse { error ->
+                runOnUiThread {
+                    finishEntryActionLoading(loadingToken)
+                    Toast.makeText(this@MainActivity,
+                        "Could not open ${entry.metadata.name}: ${error.message ?: "unavailable"}", Toast.LENGTH_LONG).show()
                 }
-            } catch (error: Throwable) {
-                if (firstFailure == null) firstFailure = error
+                return@execute
             }
-
-            fun isCoverImage(resource: ResourceEntry): Boolean =
-                resource.metadata.name.startsWith("cover.", ignoreCase = true) &&
-                    MediaTypeDetector.detect(resource.metadata.name, resource.metadata.mimeType) == MediaType.IMAGE
-            val ordered = media.sortedWith(compareBy<Pair<String, ResourceEntry>>(
-                { it.first.substringBeforeLast('/', "").lowercase(Locale.ROOT) },
-                { it.first.substringBeforeLast('/', "") },
-                { !isCoverImage(it.second) },
-                { it.first.substringAfterLast('/').lowercase(Locale.ROOT) },
-                { it.first },
-            )).map { it.second }
             runOnUiThread {
                 finishEntryActionLoading(loadingToken)
-                if (isFinishing || isDestroyed) return@runOnUiThread
-                if (ordered.isEmpty()) {
-                    val detail = firstFailure?.message?.takeIf { it.isNotBlank() }
-                    val message = if (detail == null) "No supported media found in ${entry.metadata.name}"
-                        else "Could not read media from ${entry.metadata.name}: $detail"
-                    Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show()
-                } else {
-                    launchMediaEntriesInInfiniMedia(ordered, "Media from ${entry.metadata.name}")
+                if (!isFinishing && !isDestroyed) {
+                    launchMediaDirectoryInInfiniMedia(directory, "Media from ${entry.metadata.name}")
                 }
             }
         }
     }
 
-    /** This explicit container action always opens InfiniMedia, independent of saved file defaults. */
+    /** Send one grantable Folder document URI; InfiniMedia builds the queue itself. */
+    private fun launchMediaDirectoryInInfiniMedia(directoryUri: Uri, title: String) {
+        val component = CompanionViewerDefaults.installedMediaComponent(this) ?: run {
+            Toast.makeText(this, "InfiniMedia is not installed", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val directory = runCatching { StorageDocumentsProvider.reference(this, directoryUri) }
+            .getOrElse { error ->
+                Toast.makeText(this, "Could not share this directory: ${error.message ?: "unavailable"}",
+                    Toast.LENGTH_LONG).show()
+                return
+            }
+        val send = Intent(Intent.ACTION_VIEW).apply {
+            setDataAndType(directory, DocumentsContract.Document.MIME_TYPE_DIR)
+            putExtra("displayName", title)
+            putExtra("mimeType", DocumentsContract.Document.MIME_TYPE_DIR)
+            putExtra(FileSelectionContract.EXTRA_RESULT_DIRECTORY, directory.toString())
+            putExtra(FileSelectionContract.EXTRA_RESULT_DIRECTORY_NAME,
+                title.removePrefix("Media from ").takeIf(String::isNotBlank) ?: "Media directory")
+            putExtra(FileSelectionContract.EXTRA_RESULT_DIRECTORY_REFERENCE, directory.toString())
+            putExtra(FileSelectionContract.EXTRA_RESULT_AUTHORITATIVE_URI, directory.toString())
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            clipData = ClipData.newRawUri(title, directory)
+            setComponent(component)
+        }
+        try {
+            grantUriPermission(component.packageName, directory, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startViewerActivity(send)
+        } catch (error: Exception) {
+            Toast.makeText(this, "Could not open InfiniMedia: ${error.message}", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    /** Send selected media URIs directly to InfiniMedia without creating an intermediate playlist. */
     private fun launchMediaEntriesInInfiniMedia(entries: List<ResourceEntry>, title: String) {
         if (entries.isEmpty()) return
         val component = CompanionViewerDefaults.installedMediaComponent(this) ?: run {
@@ -2167,49 +2125,53 @@ open class MainActivity : Activity(), DebugDumpObserver {
             return
         }
         val requests = entries.map { entry ->
-            FileSelectionRelayProvider.RegistrationRequest(entry.uri, entry.metadata.name,
+            FileSelectionRelayProvider.RegistrationRequest(
+                entry.uri,
+                entry.metadata.name,
                 com.infinifolder.mime.MimeRegistry.effective(entry.metadata.name, entry.metadata.mimeType),
-                entry.metadata.sizeBytes)
+                entry.metadata.sizeBytes,
+            )
         }
-        val uris = try {
-            FileSelectionRelayProvider.registerAll(this, requests)
-        } catch (error: Exception) {
-            Toast.makeText(this, "Could not prepare the media selection: ${error.message}", Toast.LENGTH_LONG).show()
-            return
-        }
-        val send = if (uris.size == 1) {
-            val entry = entries.single()
-            val mime = com.infinifolder.mime.MimeRegistry.effective(entry.metadata.name, entry.metadata.mimeType)
+        val uris = runCatching { FileSelectionRelayProvider.registerAll(this, requests) }
+            .getOrElse { error ->
+                Toast.makeText(this, "Could not prepare the media selection: ${error.message ?: "unavailable"}",
+                    Toast.LENGTH_LONG).show()
+                return
+            }
+        val names = ArrayList(entries.map { it.metadata.name })
+        val mimes = ArrayList(entries.map {
+            com.infinifolder.mime.MimeRegistry.effective(it.metadata.name, it.metadata.mimeType)
+        })
+        val references = ArrayList(entries.map { it.uri.toString() })
+        val send = if (entries.size == 1) {
             Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(uris.single(), mime.ifBlank { "audio/*" })
-                putExtra("displayName", entry.metadata.name)
-                putExtra("mimeType", mime)
-                putExtra(FileSelectionContract.EXTRA_RESULT_AUTHORITATIVE_URI, entry.uri.toString())
+                setDataAndType(uris.single(), mimes.single().ifBlank { "application/octet-stream" })
+                putExtra("displayName", names.single())
+                putExtra("mimeType", mimes.single())
+                putExtra(FileSelectionContract.EXTRA_RESULT_AUTHORITATIVE_URI, references.single())
             }
         } else {
             Intent(Intent.ACTION_SEND_MULTIPLE).apply {
-                type = if (entries.all { it.metadata.mimeType.startsWith("video/") }) "video/*" else "*/*"
+                type = if (mimes.all { it.startsWith("video/") }) "video/*" else "*/*"
                 putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                putStringArrayListExtra(FileSelectionContract.EXTRA_RESULT_NAMES, names)
+                putStringArrayListExtra(FileSelectionContract.EXTRA_RESULT_MIMES, mimes)
+                putStringArrayListExtra(FileSelectionContract.EXTRA_RESULT_AUTHORITATIVE_URIS, references)
+                putStringArrayListExtra(FileSelectionContract.EXTRA_RESULT_SOURCE_REFERENCES, references)
                 putExtra("displayName", title)
-                putStringArrayListExtra(FileSelectionContract.EXTRA_RESULT_NAMES,
-                    ArrayList(entries.map { it.metadata.name }))
-                putStringArrayListExtra(FileSelectionContract.EXTRA_RESULT_MIMES,
-                    ArrayList(entries.map { com.infinifolder.mime.MimeRegistry.effective(it.metadata.name, it.metadata.mimeType) }))
-                putStringArrayListExtra(FileSelectionContract.EXTRA_RESULT_AUTHORITATIVE_URIS,
-                    ArrayList(entries.map { it.uri.toString() }))
             }
-        }.apply {
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            clipData = ClipData.newRawUri(entries.first().metadata.name, uris.first()).apply {
-                uris.drop(1).forEach { addItem(ClipData.Item(it)) }
-            }
-            setComponent(component)
         }
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        send.clipData = ClipData.newRawUri(names.first(), uris.first()).apply {
+            uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+        }
+        send.setComponent(component)
         try {
             uris.forEach { grantUriPermission(component.packageName, it, Intent.FLAG_GRANT_READ_URI_PERMISSION) }
             startViewerActivity(send)
         } catch (error: Exception) {
-            Toast.makeText(this, "Could not open InfiniMedia: ${error.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Could not open InfiniMedia: ${error.message ?: "player launch failed"}",
+                Toast.LENGTH_LONG).show()
         }
     }
 

@@ -22,6 +22,9 @@ It keeps the authoritative resource identity distinct from a temporary Android
 access URI. When Folder is installed, its `com.infinifolder.selection` provider
 resolves its supported remote/container locations. The receiving app retains
 Android URI grants and can continue using local and SAF sources without Folder.
+For **Queue all media in InfiniMedia**, Folder sends a directory document URI and
+its authoritative identity. Media uses `FolderStorage.list` to recursively enumerate
+that directory and resolves each playable item through `InfiniSelect`.
 
 The client does not bundle Folder's Store/Vault implementations. Seekable handles
 remain positional when the provider supports them; sequential inputs remain

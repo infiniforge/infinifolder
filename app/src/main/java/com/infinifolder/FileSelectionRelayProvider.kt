@@ -54,14 +54,14 @@ class FileSelectionRelayProvider : ContentProvider() {
             ) throw SecurityException("Programs is unavailable to this caller")
             val args = extras ?: Bundle()
             val openSelection = if (args.getString("operation") == "open-selection") {
-                require(args.getInt("version") == 1) { "Unsupported Programs protocol" }
+                require(args.getInt("version") == LaunchProgramsBroker.PROTOCOL_VERSION) { "Unsupported Programs protocol" }
                 Uri.parse(requireNotNull(args.getString("selection"))).also(::requireReadGrant)
             } else null
             val identity = Binder.clearCallingIdentity()
             try {
                 if (args.getString("operation") == "workspace-preview") {
                     check(android.os.Build.VERSION.SDK_INT >= 30)
-                    require(args.getInt("version") == 1) { "Unsupported Programs protocol" }
+                    require(args.getInt("version") == LaunchProgramsBroker.PROTOCOL_VERSION) { "Unsupported Programs protocol" }
                     return embeddedBrowsers.workspacePreview(uid, Uri.parse(requireNotNull(args.getString("directory"))))
                 }
                 if (openSelection != null) {

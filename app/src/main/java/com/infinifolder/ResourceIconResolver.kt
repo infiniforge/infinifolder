@@ -9,6 +9,8 @@ import com.infinifolder.archive.ArchiveUri
 import com.infinifolder.mime.MimeRegistry
 import com.infinifolder.model.*
 import com.infinifolder.preview.*
+import com.infinifolder.preview.AuthoritativeIconCache
+import com.infinifolder.preview.IconAuthority
 import com.infinifolder.shortcut.ShortcutInfo
 import com.infinifolder.storage.*
 import com.infinifolder.theme.IconThemeManager
@@ -42,7 +44,10 @@ class ResourceIconResolver(context: Context) {
     private val audioArtwork=AudioArtworkResolver(context,runtime,decoder) { uri -> notifyChanged(uri) }
     private val bookArtwork=BookArtworkResolver(context,runtime)
     data class Icon(val bitmap: Bitmap?, val fallback: String, val label: String, val directory: Boolean,
-        val program: Boolean = false, val source: String = "fallback", val mimeType: String = "", val pending: Boolean = false)
+        val program: Boolean = false, val source: String = "fallback", val mimeType: String = "", val pending: Boolean = false,
+        val authority: Int = IconAuthority.MIME_DEFAULT, val authoritativeUri: Uri? = null,
+        val sourceRevision: String = "", val targetRevision: String = "")
+    data class AuthorityDescriptor(val authority: Int, val sourceUri: Uri?, val sourceRevision: String)
     private data class Cached(val icon: Icon, val expires: Long)
     private val rendered = object : android.util.LruCache<String, Cached>(8 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Cached) = value.icon.bitmap?.allocationByteCount ?: 1
@@ -54,20 +59,47 @@ class ResourceIconResolver(context: Context) {
     private val failedApkIcons = android.util.LruCache<String, Boolean>(128)
     private val retryCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
     private val retries = Executors.newSingleThreadScheduledExecutor()
-    private val connectionListener: (NetworkConnectionStatus.Key) -> Unit = { key ->
-        notifyChanged(Uri.Builder().scheme(key.providerId).authority(key.connectionId).path("/").build())
+    private val sidecarInvalidationRegistration = ResourceIconSidecars.addInvalidationListener { targets ->
+        android.os.Handler(android.os.Looper.getMainLooper()).post {
+            targets.forEach { target -> onArtworkChanged?.invoke(target) }
+        }
     }
-    init { NetworkConnectionStatus.addListener(connectionListener) }
-    private data class RevisionSnapshot(val key:String,val theme:String)
-    @Volatile private var lastRevision:RevisionSnapshot?=null
+    private val mutationRegistration = com.infinifolder.ops.StorageMutationEvents.addListener { change ->
+        ResourceIconSidecars.invalidateResources(change.resources)
+        // Link JSON is cached separately from rendered artwork. Invalidate both
+        // when a link file is rewritten, even if its backend reuses size/mtime.
+        invalidateLinks(change.resources)
+        change.directories.forEach(ResourceIconSidecars::invalidateDirectory)
+    }
     fun revision(): String {
-        val themeRevision=theme.revision()
-        val key="${registry.revision}:$themeRevision:${icons.revision}:${com.infinifolder.viewer.RawMediaConfigStore.savedRevision}:${ThumbnailDecoder.CONTENT_REVISION}:${io.github.gretchycat.infinistream.RuntimeCapabilities.installed().fingerprint()}:${io.github.gretchycat.infinistream.RuntimeCapabilities.installed().revision}"
-        lastRevision=RevisionSnapshot(key,themeRevision)
-        return key
+        val themeRevision = theme.revision()
+        val capabilities = io.github.gretchycat.infinistream.RuntimeCapabilities.installed()
+        return "${registry.revision}:$themeRevision:${icons.revision}:" +
+            "${com.infinifolder.viewer.RawMediaConfigStore.savedRevision}:${ThumbnailDecoder.CONTENT_REVISION}:" +
+            "${capabilities.fingerprint()}:${capabilities.revision}"
     }
-    fun close() { onArtworkChanged=null; NetworkConnectionStatus.removeListener(connectionListener); retries.shutdownNow() }
-    fun invalidate() { rendered.evictAll(); identities.evictAll(); linkInfo.evictAll(); NetworkIconTargets.clear(); storagePlaces.clear(); archives.clear(); audioArtwork.clear(); bookArtwork.clear(); ResourceArtworkCache.clearMemory() }
+    /** Discovery revisions trigger a target's normal ranked resolver pass on next use. */
+    private fun discoveryRevision(): String {
+        val capabilities = io.github.gretchycat.infinistream.RuntimeCapabilities.installed()
+        // A newly bundled or selected theme can add a more-specific stamped
+        // icon for a target that previously settled on a generated MIME base.
+        // Include that revision so the authority cache reruns discovery and lets
+        // the more-specific theme artwork replace the older generic result.
+        return "icon-discovery-v2:${registry.revision}:${icons.revision}:${theme.revision()}:" +
+            "${com.infinifolder.viewer.RawMediaConfigStore.savedRevision}:${ThumbnailDecoder.CONTENT_REVISION}:" +
+            "${capabilities.revision}:${capabilities.fingerprint()}"
+    }
+    fun close() {
+        onArtworkChanged = null
+        sidecarInvalidationRegistration.close()
+        mutationRegistration.close()
+        retries.shutdownNow()
+    }
+    /** Keep selected pixels visible and rerun discovery for only the requested targets. */
+    fun rescanTargets(targetUris: Collection<Uri>, candidateAuthority: Int = IconAuthority.EXPLICIT_OVERRIDE) {
+        if (targetUris.isEmpty()) return
+        AuthoritativeIconCache.markForRescan(targetUris.distinct(), candidateAuthority)
+    }
     /** Renumbered links can exchange paths even when size and timestamp match. */
     fun invalidateLinks(uris: Set<Uri>) {
         val prefixes = uris.map { "$it:" }
@@ -76,6 +108,7 @@ class ResourceIconResolver(context: Context) {
         identities.snapshot().keys.filter(::matches).forEach { identities.remove(it) }
         linkInfo.snapshot().keys.filter(::matches).forEach { linkInfo.remove(it) }
         ResourceArtworkCache.invalidateResources(uris)
+        AuthoritativeIconCache.invalidateTargets(uris)
         NetworkIconTargets.forget(uris)
     }
     private fun linkKey(entry: ResourceEntry) = "${entry.uri}:${entry.metadata.modifiedAtMillis}:${entry.metadata.sizeBytes}"
@@ -101,14 +134,78 @@ class ResourceIconResolver(context: Context) {
         return "icons-v13:${entry.uri}:${entry.metadata.name}:${entry.metadata.mimeType}:${entry.metadata.sizeBytes}:${entry.metadata.modifiedAtMillis}:$iconRevision:" +
             "${sidecar?.uri}:${sidecar?.metadata?.modifiedAtMillis}:${sidecar?.metadata?.sizeBytes}:$covers:$audioCover:${com.infinifolder.viewer.RawMediaConfigStore.revision(entry)}"
     }
-    fun cached(entry: ResourceEntry, size: Int): Icon? {
-        return rendered.get("${signature(entry)}:$size")?.takeIf { System.currentTimeMillis()<it.expires }?.icon
+    private fun targetRevision(entry: ResourceEntry): String =
+        "icon-target-v1:${entry.uri}:${entry.metadata.name}:${entry.metadata.mimeType}:${entry.metadata.sizeBytes}:" +
+            "${entry.metadata.modifiedAtMillis}:${entry.metadata.isDirectory}:${com.infinifolder.viewer.RawMediaConfigStore.revision(entry)}:" +
+            DirectoryIconPresentation.revision(entry.uri)
+    private fun authorityPolicyRevision() = "icon-authority-v1"
+
+    /** Snapshot only: do not trigger discovery, theme extraction, or decoding during a dump. */
+    fun debugFolderState(entries: List<ResourceEntry>): String = buildString {
+        append(theme.debugFolderState())
+        entries.filter { it.metadata.isDirectory }.take(64).forEach { entry ->
+            val record = AuthoritativeIconCache.get(entry.uri, targetRevision(entry), authorityPolicyRevision())
+            append("\nfolderCache name=${entry.metadata.name} uri=${entry.uri} source=${record?.sourceKind}")
+            append(" authority=${record?.authority} sourceUri=${record?.sourceUri} sourceRevision=${record?.sourceRevision}")
+            append(" renderKey=${record?.renderedKey} pixels=${record?.let(AuthoritativeIconCache::bitmap)?.let { "${it.width}x${it.height} bitmap=${it.generationId}" }}")
+        }
     }
-    /** First-frame lookup using the revision already validated by a worker/onResume. No disk I/O. */
+
+    private fun renderedCacheHit(entry: ResourceEntry,size: Int,iconRevision: String,allowRescan: Boolean): Icon? {
+        val policy = authorityPolicyRevision()
+        val target = targetRevision(entry)
+        val record = AuthoritativeIconCache.get(entry.uri,target,policy) ?: return null
+        if (record.authority == IconAuthority.UNASSIGNED || (!allowRescan && AuthoritativeIconCache.needsRescan(entry.uri)))
+            return null
+        val cached = rendered.get("${signature(entry,iconRevision)}:$size")
+            ?.takeIf { System.currentTimeMillis() < it.expires }?.icon ?: return null
+        return cached.takeIf {
+            it.authority == record.authority && it.authoritativeUri == record.sourceUri &&
+                it.sourceRevision == record.sourceRevision
+        }
+    }
+    fun cached(entry: ResourceEntry, size: Int): Icon? {
+        val policy = authorityPolicyRevision()
+        val target = targetRevision(entry)
+        AuthoritativeIconCache.ensure(entry.uri,target,policy,discoveryRevision())
+        if (AuthoritativeIconCache.needsRescan(entry.uri)) return null
+        val icon = authoritativeCacheHit(entry,size,target,policy) ?: return null
+        val iconRevision = revision()
+        rendered.put("${signature(entry,iconRevision)}:$size",Cached(icon,Long.MAX_VALUE))
+        return icon
+    }
+    fun needsResolution(entry: ResourceEntry): Boolean {
+        val policy = authorityPolicyRevision()
+        val target = targetRevision(entry)
+        val record = AuthoritativeIconCache.ensure(entry.uri,target,policy,discoveryRevision())
+        return record.authority == IconAuthority.UNASSIGNED || AuthoritativeIconCache.needsRescan(entry.uri)
+    }
+    /** Returns only the current in-memory authority decision; it never rediscovers an icon. */
+    fun authoritativeDescriptor(entry: ResourceEntry): AuthorityDescriptor {
+        val policyRevision = authorityPolicyRevision()
+        val targetRevision = targetRevision(entry)
+        AuthoritativeIconCache.ensure(entry.uri, targetRevision, policyRevision, discoveryRevision())
+        val record = AuthoritativeIconCache.get(entry.uri, targetRevision, policyRevision)
+            ?: return AuthorityDescriptor(IconAuthority.UNASSIGNED, null, "")
+        return AuthorityDescriptor(record.authority, record.sourceUri, record.sourceRevision)
+    }
+    /** First-frame lookup of the current authority and its already-rendered pixels. No discovery or I/O. */
     fun peekCached(entry:ResourceEntry,size:Int):Icon? {
-        val revision=lastRevision?.takeIf {it.theme==theme.revision()} ?: return null
-        return rendered.get("${signature(entry,revision.key)}:$size")
-            ?.takeIf {System.currentTimeMillis()<it.expires && !it.icon.pending}?.icon
+        val target=targetRevision(entry)
+        val policy=authorityPolicyRevision()
+        val record=AuthoritativeIconCache.ensure(entry.uri,target,policy,discoveryRevision())
+        val accessed=AuthoritativeIconCache.recordView(entry.uri) ?: record
+        if(accessed.authority==IconAuthority.UNASSIGNED)return null
+        val discoveryPending = AuthoritativeIconCache.needsRescan(entry.uri)
+        val replaceStalePlainIcon = discoveryPending && accessed.authority <= IconAuthority.THEME_DEFAULT &&
+            FileTypeIcons.hasStampedFileOverride(entry.metadata,
+                accessed.mimeType.ifBlank { MimeRegistry.effective(entry.metadata.name,entry.metadata.mimeType) })
+        val bitmap = if (replaceStalePlainIcon)
+            FileTypeIcons.bitmap(entry.metadata,size,accessed.mimeType.takeIf { it.isNotBlank() })
+        else AuthoritativeIconCache.bitmap(accessed)
+        return Icon(bitmap,accessed.fallback,accessed.label,accessed.directory,
+            accessed.program,accessed.sourceKind,accessed.mimeType,accessed.pending || discoveryPending,accessed.authority,
+            accessed.sourceUri,accessed.sourceRevision,accessed.targetRevision)
     }
     fun identity(entry: ResourceEntry): IconIdentity {
         val key=identityCacheKey(entry)
@@ -145,12 +242,18 @@ class ResourceIconResolver(context: Context) {
         if(Thread.currentThread().isInterrupted) return fallback(entry,size)
         // Link badges follow the destination even when explicit artwork/cache wins.
         if (!entry.metadata.isDirectory && ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType)) shortcutInfo(entry)
-        cached(entry,size)?.let { return it }
         val requestRevision = revision()
+        val authorityPolicy = authorityPolicyRevision()
+        val targetRevision = targetRevision(entry)
+        AuthoritativeIconCache.ensure(entry.uri, targetRevision, authorityPolicy, discoveryRevision())
+        if (!AuthoritativeIconCache.needsRescan(entry.uri))
+            authoritativeCacheHit(entry, size, targetRevision, authorityPolicy)?.let { return it }
         val started=System.nanoTime()
         DiagnosticLog.record("artwork.resolve.start",
             "name=${entry.metadata.name} provider=${entry.ref.providerId} mime=${entry.metadata.mimeType} size=${entry.metadata.sizeBytes} iconPx=$size")
+        var resolutionFailed = false
         val result=runCatching { resolve(entry,size,mutableSetOf()) }.getOrElse {
+            resolutionFailed = true
             DiagnosticLog.record("artwork.resolve.failed",
                 "name=${entry.metadata.name} provider=${entry.ref.providerId} mime=${entry.metadata.mimeType}", it)
             fallback(entry,size)
@@ -158,28 +261,219 @@ class ResourceIconResolver(context: Context) {
         // A cancelled first-install wait or a theme switch must not cache old
         // artwork/fallback as a completed result for the current theme.
         if (Thread.currentThread().isInterrupted || revision() != requestRevision) return result
-        cacheResolved(entry,size,result,requestRevision)
+        val finalResult = cacheResolved(entry,size,result,requestRevision)
+        if (!resolutionFailed) AuthoritativeIconCache.markResolved(
+            entry.uri, targetRevision, authorityPolicy, discoveryRevision())
         val elapsed=(System.nanoTime()-started)/1_000_000
         if(elapsed>=100)DiagnosticLog.record("artwork.resolve.slow",
-            "name=${entry.metadata.name} provider=${entry.ref.providerId} source=${result.source} elapsedMs=$elapsed")
+            "name=${entry.metadata.name} provider=${entry.ref.providerId} source=${finalResult.source} elapsedMs=$elapsed")
         DiagnosticLog.record("artwork.resolve.complete",
-            "name=${entry.metadata.name} provider=${entry.ref.providerId} result=${result.source} mime=${result.mimeType} elapsedMs=$elapsed")
-        return result
+            "name=${entry.metadata.name} provider=${entry.ref.providerId} result=${finalResult.source} mime=${finalResult.mimeType} authority=${finalResult.authority} elapsedMs=$elapsed")
+        return finalResult
     }
-    private fun cacheResolved(entry:ResourceEntry,size:Int,result:Icon,requestRevision:String) {
-        if(Thread.currentThread().isInterrupted || revision()!=requestRevision)return
-        val lifetime=when {
-            result.pending -> 500L
-            result.directory -> 5000L
-            entry.metadata.isSymbolicLink || ShortcutInfo.isShortcut(entry.metadata.name,entry.metadata.mimeType) ||
-                entry.metadata.modifiedAtMillis==null -> 30000L
-            else -> 300000L
+
+    private fun authorityRenderedKey(
+        sourceUri: Uri,
+        sourceRevision: String,
+        size: Int,
+        sourceKind: String,
+        targetUri: Uri,
+        targetRevision: String,
+    ): String = ResourceIconRenderKey.build(
+        sourceUri.toString(), sourceRevision, size, sourceKind, targetUri.toString(), targetRevision,
+    )
+
+    private fun authoritativeCacheHit(entry:ResourceEntry,size:Int,targetRevision:String,policyRevision:String):Icon? {
+        val cached = AuthoritativeIconCache.get(entry.uri,targetRevision,policyRevision) ?: return null
+        if (cached.authority == IconAuthority.UNASSIGNED) return null
+        val updatedThemeRevision = currentThemeSourceRevision(cached)
+        val themeChanged = updatedThemeRevision != null && updatedThemeRevision != cached.sourceRevision
+        var selected = cached
+        var bitmap = if (themeChanged) renderKnownAuthority(entry, cached, size)
+            else AuthoritativeIconCache.bitmap(cached) ?: renderKnownAuthority(entry,cached,size)
+        if (themeChanged && bitmap != null) {
+            val source = cached.sourceUri
+            if (source != null) {
+                val refreshed = cached.copy(
+                    sourceRevision = requireNotNull(updatedThemeRevision),
+                    renderedKey = authorityRenderedKey(
+                        source, requireNotNull(updatedThemeRevision), size, cached.sourceKind,
+                        entry.uri, cached.targetRevision,
+                    ),
+                )
+                selected = AuthoritativeIconCache.offer(refreshed, bitmap)
+                if (selected.sourceKind != cached.sourceKind || selected.sourceUri != source ||
+                    selected.authority != cached.authority) {
+                    bitmap = AuthoritativeIconCache.bitmap(selected) ?: renderKnownAuthority(entry, selected, size)
+                }
+            }
         }
-        rendered.put("${signature(entry,requestRevision)}:$size",Cached(result,System.currentTimeMillis()+lifetime))
+        // A bitmap miss does not invalidate the authority decision. Keep the
+        // winning source selected until a target/source change explicitly
+        // invalidates it; drawing a lower candidate here would be a downgrade.
+        if (bitmap != null) AuthoritativeIconCache.putBitmap(selected,bitmap)
+        return Icon(bitmap,selected.fallback,selected.label,selected.directory,selected.program,selected.sourceKind,
+            selected.mimeType,selected.pending,selected.authority,selected.sourceUri,selected.sourceRevision,selected.targetRevision)
+    }
+
+    private fun currentThemeSourceRevision(entry: AuthoritativeIconCache.Entry): String? {
+        if (entry.sourceKind !in setOf(
+                "theme_mime", "archive_folder", "theme_category", "directory-theme", "container-theme",
+                "place-theme", "browser-location", "installed-applications", "application-public", "scheme",
+                "raw-audio-metadata", "raw-image-fallback"
+            )) return null
+        return if (entry.sourceRevision.startsWith("target-theme:"))
+            "target-theme:${theme.revision()}"
+        else revision() + if (entry.sourceKind == "directory-theme")
+            ":directory-artwork=${DirectoryIconPresentation.revision(entry.targetUri)}" else ""
+    }
+
+    private fun renderKnownAuthority(entry:ResourceEntry,cached:AuthoritativeIconCache.Entry,size:Int):Bitmap? {
+        if (cached.authority == IconAuthority.EXPLICIT_OVERRIDE) {
+            if (cached.sourceKind == "link-override")
+                return shortcutInfo(entry)?.iconBase64?.let { CustomIconStore.decodeBase64Bitmap(it) }
+            return cached.sourceUri?.let { decoder.decode(it,size) }
+        }
+        if (cached.authority == IconAuthority.DIRECTORY_COVER)
+            return cached.sourceUri?.let { decoder.decode(it,size) }
+        if (cached.sourceKind == "audio-embedded-art") return audioArtwork.renderEmbedded(entry,size)
+        if (cached.authority == IconAuthority.CONTENT_THUMBNAIL) {
+            if (cached.sourceKind == "content-provider-thumbnail")
+                return cached.sourceUri?.let { documentThumbnail(it, size) }
+            if (cached.sourceKind == "raw-image-thumbnail") {
+                val raw=com.infinifolder.viewer.RawMediaConfigStore.load(appContext,entry,discover=false)
+                if (raw?.kind=="image") return com.infinifolder.viewer.RawMediaRendering.thumbnail(appContext,entry,raw,size)
+            }
+            if (cached.sourceKind == "thumbnail") {
+                val ref=runtime.provider.refForUri(entry.uri) ?: return null
+                return com.infinifolder.preview.LibraryThumbnails.render(appContext.contentResolver,
+                    com.infinifolder.storage.ProviderStreams.resource(runtime.provider,ref,entry.metadata.copy(mimeType=cached.mimeType)),size)
+                    ?: decoder.decode(entry.uri,size,registry.rendererExtension(cached.mimeType,entry.metadata.name),cached.mimeType)
+            }
+            return cached.sourceUri?.let { decoder.decode(it,size) }
+        }
+        if (cached.sourceKind == "directory-theme" || cached.sourceKind == "container-theme")
+            return directoryTheme(entry,size).bitmap
+        if (cached.sourceKind == "place-theme") {
+            val placeId = storagePlaces.forUri(entry.uri)
+            return placeId?.let { theme.resolvePlaceIcon(it,size) } ?: directoryTheme(entry,size).bitmap
+        }
+        if (cached.sourceKind == "raw-audio-metadata")
+            return theme.resolveLogicalIcon("audio-x-generic",size)
+                ?: FileTypeIcons.bitmap(entry.metadata.copy(mimeType="audio/pcm"),size,"audio/pcm")
+        if (cached.sourceKind == "raw-image-fallback")
+            return theme.resolveLogicalIcon("image-x-generic",size)
+                ?: FileTypeIcons.bitmap(entry.metadata.copy(mimeType="image/x-infinifolder-raw"),size,"image/x-infinifolder-raw")
+        if (cached.sourceKind == "theme_mime") {
+            val record = registry.mime(cached.mimeType)
+            return if (AudioIconFormats.isAudio(cached.mimeType)) theme.resolveAudioIcon(
+                entry.metadata.copy(mimeType=cached.mimeType),size,record.iconName)
+            else theme.resolveMimeSpecific(cached.mimeType,size,record.iconName,entry.metadata.name)
+        }
+        if (cached.sourceKind == "archive_folder")
+            return if (archives.inspect(entry.copy(metadata=entry.metadata.copy(mimeType=cached.mimeType))).browsable)
+                theme.resolveLogicalIcon("folder-archive",size)
+                    ?: FileTypeIcons.bitmap(entry.metadata.copy(mimeType=cached.mimeType),size,cached.mimeType)
+            else null
+        if (cached.sourceKind == "theme_category")
+            return theme.resolveMimeDefaults(cached.mimeType,size) ?: theme.resolveMimeCategory(cached.mimeType,size)
+        if (cached.sourceKind == "uri-rule")
+            return cached.sourceUri?.let { uriRule(it.toString(), size) }
+        if (cached.sourceKind == "browser-location") {
+            val location = BrowserLocations.find(entry.uri) ?: return null
+            return theme.resolveLogicalIcon(location.iconName, size)
+                ?: FileTypeIcons.folder(size)
+        }
+        if (cached.sourceKind == "scheme") {
+            val target = cached.sourceUri ?: entry.uri
+            val scheme = target.scheme.orEmpty().lowercase()
+            val protocol = when {
+                scheme in setOf("http", "https") -> "WEB"
+                LinkIcons.isMagnet(target) -> "MAGNET"
+                ContainerUris.networkType(target) != null -> LinkIcons.networkProtocol(target, runtime.connections.list())
+                else -> scheme
+            }
+            return theme.resolveSchemeIcon(scheme,size) ?: LinkIcons.protocol(protocol,size)
+        }
+        if (cached.sourceKind == "installed-applications")
+            return theme.resolvePlaceIcon("installed_apps",size) ?: FileTypeIcons.installedApplications(size)
+        if (cached.sourceKind == "application-public")
+            return theme.resolvePlaceIcon("application_public",size) ?: FileTypeIcons.installedApplications(size)
+        if (cached.sourceKind == "provider-category") return null
+        if (cached.sourceKind == "provider-app") {
+            val sourceUri = cached.sourceUri ?: entry.uri
+            return AppsUri.getPackageName(sourceUri)?.let { runtime.apps.getAppIconBitmap(it,size,useDiskCache=false) }
+        }
+        if (cached.sourceKind == "provider-app-storage") {
+            val authority = (cached.sourceUri ?: entry.uri).authority.orEmpty()
+            return AppDocumentSources.getProgramPackage(appContext,authority)
+                ?.let { runtime.apps.getAppIconBitmap(it,size,useDiskCache=false) }
+        }
+        val record=registry.mime(cached.mimeType)
+        return overrideBitmap(record.overrideIcon,cached.mimeType,size)
+            ?: theme.resolveMimeSpecific(cached.mimeType,size,record.iconName,entry.metadata.name)
+            ?: theme.resolveMimeCategory(cached.mimeType,size)
+            ?: FileTypeIcons.bitmap(entry.metadata.copy(mimeType=cached.mimeType),size,cached.mimeType)
+    }
+
+    private fun cacheResolved(entry:ResourceEntry,size:Int,result:Icon,requestRevision:String):Icon {
+        if(Thread.currentThread().isInterrupted || revision()!=requestRevision)return result
+        val targetRevision=targetRevision(entry)
+        val authorityPolicy=authorityPolicyRevision()
+        val typed=withAuthority(entry,result,targetRevision,requestRevision,size)
+        // Theme artwork also depends on the target's name and storage role.
+        // A shared directory MIME source must never share pixels between a
+        // plain folder and a named folder with an overlay.
+        val renderedKey = typed.authoritativeUri?.let { source ->
+            authorityRenderedKey(
+                source, typed.sourceRevision, size, typed.source, entry.uri, targetRevision,
+            )
+        }
+        val record=AuthoritativeIconCache.Entry(
+            targetUri=entry.uri, authority=typed.authority, sourceUri=typed.authoritativeUri,
+            sourceRevision=typed.sourceRevision, targetRevision=targetRevision, policyRevision=authorityPolicy,
+            renderedKey=renderedKey,
+            sourceKind=typed.source, mimeType=typed.mimeType, fallback=typed.fallback, label=typed.label,
+            directory=typed.directory, program=typed.program, pending=typed.pending,
+            discoveryRevision=discoveryRevision())
+        val selected=AuthoritativeIconCache.offer(record,typed.bitmap)
+        val finalIcon=if(selected.authority==typed.authority && selected.sourceUri==typed.authoritativeUri &&
+            selected.sourceKind==typed.source && selected.sourceRevision==typed.sourceRevision) typed
+            else authoritativeCacheHit(entry,size,targetRevision,authorityPolicy) ?: typed
+        val expires=if(finalIcon.pending)System.currentTimeMillis()+500L else Long.MAX_VALUE
+        rendered.put("${signature(entry,requestRevision)}:$size",Cached(finalIcon,expires))
+        return finalIcon
+    }
+
+    private fun withAuthority(entry:ResourceEntry,icon:Icon,targetRevision:String,policyRevision:String,size:Int):Icon {
+        val authority=IconAuthority.forSource(icon.source)
+        val source=icon.authoritativeUri ?: when (icon.source) {
+            "file-override" -> artworkCache.sidecar(entry)?.uri ?: entry.uri
+            "directory-cover", "audio-directory-cover" -> ResourceIconSidecars.directory(entry)?.candidates
+                ?.firstOrNull { !DirectoryIconResolver.isExplicitIconFileName(it.metadata.name) }?.uri ?: entry.uri
+            "directory-icon" -> ResourceIconSidecars.directory(entry)?.candidates
+                ?.firstOrNull { DirectoryIconResolver.isExplicitIconFileName(it.metadata.name) }?.uri ?: entry.uri
+            "uri-rule" -> icon.authoritativeUri ?: linkedTargetUri(entry) ?: entry.uri
+            "scheme" -> icon.authoritativeUri ?: linkedTargetUri(entry) ?: entry.uri
+            else -> if (authority == IconAuthority.MIME_DEFAULT)
+                Uri.parse("infiniforge-icon://mime/${Uri.encode(icon.mimeType.ifBlank { entry.metadata.mimeType })}/${Uri.encode(icon.source)}")
+            else entry.uri
+        }
+        val sourceRevision=icon.sourceRevision.ifBlank {
+            val sourceEntry=when {
+                source==entry.uri -> entry
+                else -> ResourceIconSidecars.find(entry)?.takeIf { it.uri==source }
+                    ?: ResourceIconSidecars.directory(entry)?.candidates?.firstOrNull { it.uri==source }
+            }
+            if (icon.source == "directory-theme")
+                "$policyRevision:directory-artwork=${DirectoryIconPresentation.revision(entry.uri)}"
+            else sourceEntry?.let { "${it.uri}:${it.metadata.sizeBytes}:${it.metadata.modifiedAtMillis}" } ?: policyRevision
+        }
+        return icon.copy(authority=authority,authoritativeUri=source,sourceRevision=sourceRevision,targetRevision=targetRevision)
     }
     /** Keeps the old caller contract; normal icon cache writes stay in memory/app cache. */
     fun cacheDisplayed(entry: ResourceEntry, size: Int, icon: Icon) {
-        if(!entry.metadata.isDirectory)rendered.put("${signature(entry)}:$size",Cached(icon,System.currentTimeMillis()+if(icon.pending)500 else 30000))
+        cacheResolved(entry,size,icon,revision())
     }
     private fun fallback(entry: ResourceEntry, size: Int): Icon = Icon(
         if(AppsUri.isRoot(entry.uri))FileTypeIcons.installedApplications(size)
@@ -189,13 +483,44 @@ class ResourceIconResolver(context: Context) {
     private fun notifyChanged(uri: Uri) {
         val prefix = "icons-v13:$uri:"
         rendered.snapshot().keys.filter { it.startsWith(prefix) }.forEach { rendered.remove(it) }
+        AuthoritativeIconCache.invalidateTarget(uri)
+        val dependents = AuthoritativeIconCache.invalidateSource(uri)
         onArtworkChanged?.invoke(uri)
+        dependents.forEach { target -> onArtworkChanged?.invoke(target) }
     }
     private fun overrideBitmap(value:String?,mime:String?,size:Int):Bitmap? =
         IconOverrideAssets.decode(appContext.filesDir,icons,decoder,value,mime,size)
     private fun uriRule(raw: String,size: Int): Bitmap? {
         val rule=registry.matchUri(raw) ?: return null
         return overrideBitmap(rule.overrideIcon,null,size) ?: theme.resolveLogicalIcon(rule.iconName,size)
+    }
+    private fun documentThumbnail(uri: Uri, size: Int): Bitmap? = IconWork.bounded(lane="thumbnail:content") {
+        val flags=appContext.contentResolver.query(uri,
+            arrayOf(android.provider.DocumentsContract.Document.COLUMN_FLAGS),null,null,null)?.use { cursor ->
+            if(cursor.moveToFirst())cursor.getLong(0) else 0L
+        } ?: 0L
+        if(flags and android.provider.DocumentsContract.Document.FLAG_SUPPORTS_THUMBNAIL.toLong()!=0L)
+            android.provider.DocumentsContract.getDocumentThumbnail(appContext.contentResolver,uri,
+                android.graphics.Point(size,size),null)
+        else null
+    }
+    private fun linkedTargetUri(entry: ResourceEntry): Uri? = shortcutInfo(entry)?.targetUri
+        ?.let { runCatching { Uri.parse(IconRegistry.normalizeUri(it)) }.getOrNull() }
+    private fun sourceRevision(uri: Uri): String {
+        val ref=runtime.provider.refForUri(uri) ?: return uri.toString()
+        val entry=(IconWork.bounded(lane="metadata:${ref.providerId}") {
+            runtime.provider.stat(ref)
+        } as? ProviderResult.Success)?.value ?: return uri.toString()
+        return "${entry.uri}:${entry.metadata.sizeBytes}:${entry.metadata.modifiedAtMillis}:${entry.metadata.mimeType}"
+    }
+    private fun applicationIcon(uri: Uri, name: String, size: Int): Icon? {
+        if (!AppsUri.isAppUri(uri)) return null
+        val packageName = AppsUri.getPackageName(uri) ?: return null
+        val bitmap = runtime.apps.getAppIconBitmap(packageName, size, useDiskCache = false) ?: return null
+        val updatedAt = runtime.apps.getAppItem(packageName)?.lastUpdateTime ?: 0L
+        return Icon(bitmap, "🔗", name, false, source = "provider-app",
+            mimeType = "application/vnd.android.package-archive", authoritativeUri = uri,
+            sourceRevision = "app:$packageName:$updatedAt")
     }
     private fun resolve(entry: ResourceEntry,size: Int,seen: MutableSet<ResourceRef>): Icon {
         val base=fallback(entry,size)
@@ -209,9 +534,19 @@ class ResourceIconResolver(context: Context) {
             return base.copy(bitmap=LinkIcons.protocol("BROKEN",size),source="broken-link")
         }
         if(AppsUri.isRoot(entry.uri))return installedApplications(entry.metadata.name,size)
-        if(AppsUri.isAppUri(entry.uri))return base.copy(bitmap=AppsUri.getPackageName(entry.uri)?.let { runtime.apps.getAppIconBitmap(it,size,useDiskCache=false) } ?: base.bitmap,source="provider-app")
-        if(AppsUri.isCategoryUri(entry.uri))return base.copy(bitmap=null,fallback=runtime.apps.getCategoryIcon(AppsUri.getCategoryName(entry.uri).orEmpty()),source="provider-category")
-        if(entry.metadata.isDirectory)return directory(entry,size,seen)
+        if(AppsUri.isAppUri(entry.uri))return applicationIcon(entry.uri,entry.metadata.name,size)
+            ?: base.copy(source="missing-app-fallback",authoritativeUri=entry.uri,sourceRevision=sourceRevision(entry.uri))
+        if(AppsUri.isCategoryUri(entry.uri)) {
+            val category = AppsUri.getCategoryName(entry.uri).orEmpty()
+            return base.copy(bitmap=theme.resolveAppCategoryIcon(category,size),
+                fallback=runtime.apps.getCategoryIcon(category),source="provider-category")
+        }
+        if(entry.metadata.isDirectory) {
+            val sidecar=IconWork.bounded(lane="metadata:${entry.ref.providerId}") { artworkCache.load(entry,size,false) }
+            if(sidecar!=null && !sidecar.generated && IconBitmapUsability.visible(sidecar.bitmap))
+                return base.copy(bitmap=sidecar.bitmap,source="file-override",authoritativeUri=artworkCache.sidecar(entry)?.uri)
+            return directory(entry,size,seen)
+        }
         // Pass 2: validate the suffix-selected identity before metadata or
         // thumbnail work. Identity results are cached independently per source.
         val id=identity(entry)
@@ -240,7 +575,7 @@ class ResourceIconResolver(context: Context) {
         // Explicit artwork is resolved only after the file identity pass.
         if(ResourceIconSidecars.find(entry)!=null || !ResourceIconSidecars.hasObserved(entry)) {
             val saved=IconWork.bounded(lane="metadata:${entry.ref.providerId}") {artworkCache.load(entry,size,false)}
-            if(saved!=null && !saved.generated && IconBitmapUsability.visible(saved.bitmap))return base.copy(bitmap=saved.bitmap,source="file-override")
+            if(saved!=null && !saved.generated && IconBitmapUsability.visible(saved.bitmap))return base.copy(bitmap=saved.bitmap,source="file-override",authoritativeUri=artworkCache.sidecar(entry)?.uri)
         }
         val rawMetadata=if(com.infinifolder.viewer.RawMediaConfigStore.mightHave(entry))
             IconWork.bounded(lane="metadata:${entry.ref.providerId}") {
@@ -273,7 +608,8 @@ class ResourceIconResolver(context: Context) {
             artworkPending=audio.pending
             retryPending(entry,audio.pending)
             audio.artwork?.let {
-                return base.copy(bitmap=it.bitmap,source=it.source,mimeType=resolvedIdentity.mimeType,pending=artworkPending)
+                return base.copy(bitmap=it.bitmap,source=it.source,mimeType=resolvedIdentity.mimeType,
+                    authoritativeUri=it.sourceUri,sourceRevision=it.sourceRevision,pending=artworkPending)
             }
         }
         val genericArchive=ArchiveFormats.isDefaultBrowsableArchive("",resolvedIdentity.mimeType)
@@ -320,9 +656,17 @@ class ResourceIconResolver(context: Context) {
                 ?: FileTypeIcons.bitmap(metadata.copy(mimeType=id.mimeType),size,id.mimeType)
             return original.copy(bitmap=artwork,source="container-theme",mimeType=id.mimeType)
         }
+        if (DirectoryIconPresentation.categories(entry.uri)) {
+            theme.resolveAppCategoryIcon(entry.metadata.name, size)?.let { category ->
+                return original.copy(bitmap=category, source="directory-theme")
+            }
+        }
         val place = storagePlaces.forUri(entry.uri)
-        return original.copy(bitmap=(place?.let { theme.resolvePlaceIcon(it,size) }
-            ?: theme.resolveFolderIcon(entry.metadata.name,size)) ?: original.bitmap,source="directory-theme")
+        val placeBitmap = place?.let { theme.resolvePlaceIcon(it,size) }
+        val folderBitmap = if (placeBitmap == null) theme.resolveFolderIcon(entry.metadata.name,size) else null
+        DiagnosticLog.record("artwork.directory-theme",
+            "name=${entry.metadata.name} uri=${entry.uri} place=$place placeHit=${placeBitmap!=null} folderHit=${folderBitmap!=null} fallback=${placeBitmap==null && folderBitmap==null} theme=${theme.revision()}")
+        return original.copy(bitmap=placeBitmap ?: folderBitmap ?: original.bitmap,source="directory-theme")
     }
     /** A mounted container is navigable like a directory, but keeps its file identity.
      * Internal archive directories continue to use normal folder artwork. No I/O. */
@@ -409,7 +753,10 @@ class ResourceIconResolver(context: Context) {
         for(candidate in candidates) {
             if(Thread.currentThread().isInterrupted || System.currentTimeMillis()-started>3000)break
             val bitmap=IconWork.bounded(1500,lane="thumbnail:${candidate.ref.providerId}") { if(ImageFormats.hasDosTextPreview(candidate.metadata))decoder.decodeTextPreview(candidate.uri,size,true) else decoder.decode(candidate.uri,size) }
-            if(bitmap!=null && IconBitmapUsability.visible(bitmap))return base.copy(bitmap=bitmap,source=if(DirectoryIconResolver.priority(candidate.metadata.name)==0)"directory-cover" else "directory-icon",pending=pending)
+            if(bitmap!=null && IconBitmapUsability.visible(bitmap))return base.copy(bitmap=bitmap,
+                source=if(DirectoryIconResolver.isExplicitIconFileName(candidate.metadata.name))"directory-icon" else "directory-cover",
+                authoritativeUri=candidate.uri,
+                sourceRevision="${candidate.uri}:${candidate.metadata.sizeBytes}:${candidate.metadata.modifiedAtMillis}",pending=pending)
         }
         return sourceIcon(pending)
     }
@@ -440,9 +787,18 @@ class ResourceIconResolver(context: Context) {
             if(entry!=null) {
                 // Reuse the actual target's icon cache; nested links still need cycle checks.
                 val cacheable=entry.ref !in seen && LinkResolver.kind(entry.metadata)==null
-                if(cacheable)cached(entry,size)?.let {return it}
+                if(cacheable && !needsResolution(entry)) cached(entry,size)?.let {return it}
                 val requestRevision=revision()
-                return resolve(entry,size,seen).also { if(cacheable)cacheResolved(entry,size,it,requestRevision) }
+                if (!cacheable) return resolve(entry,size,seen)
+                val policy=authorityPolicyRevision()
+                val target=targetRevision(entry)
+                AuthoritativeIconCache.ensure(entry.uri,target,policy,discoveryRevision())
+                if (!AuthoritativeIconCache.needsRescan(entry.uri))
+                    authoritativeCacheHit(entry,size,target,policy)?.let { return it }
+                val resolved=resolve(entry,size,seen)
+                val final=cacheResolved(entry,size,resolved,requestRevision)
+                AuthoritativeIconCache.markResolved(entry.uri, target, policy, discoveryRevision())
+                return final
             }
         }
         if(connection==null)return null
@@ -454,10 +810,20 @@ class ResourceIconResolver(context: Context) {
         if(directory)return directoryTheme(entry,size)
         val identity=identityResolver.resolve(metadata.name,metadata.mimeType) {null}
         val record=registry.mime(identity.mimeType)
-        return fallback(entry,size).copy(bitmap=overrideBitmap(record.overrideIcon,identity.mimeType,size)
-            ?: theme.resolveMimeSpecific(identity.mimeType,size,record.iconName,metadata.name)
-            ?: theme.resolveMimeCategory(identity.mimeType,size)
-            ?: FileTypeIcons.bitmap(metadata,size,identity.mimeType),source="target-metadata",mimeType=identity.mimeType)
+        val override = overrideBitmap(record.overrideIcon, identity.mimeType, size)
+        if (override != null) return fallback(entry,size).copy(
+            bitmap=override, source="mime_override", mimeType=identity.mimeType,
+            authoritativeUri=target, sourceRevision="mime-override:${registry.revision}:${record.overrideIcon}")
+        val specific = theme.resolveMimeSpecific(identity.mimeType,size,record.iconName,metadata.name)
+        if (specific != null) return fallback(entry,size).copy(
+            bitmap=specific, source="theme_mime", mimeType=identity.mimeType,
+            authoritativeUri=target, sourceRevision="target-theme:${theme.revision()}")
+        val category = theme.resolveMimeCategory(identity.mimeType,size)
+        if (category != null) return fallback(entry,size).copy(
+            bitmap=category, source="theme_category", mimeType=identity.mimeType,
+            authoritativeUri=target, sourceRevision="target-theme:${theme.revision()}")
+        return fallback(entry,size).copy(bitmap=FileTypeIcons.bitmap(metadata,size,identity.mimeType),
+            source="generated_type",mimeType=identity.mimeType,authoritativeUri=target)
     }
     private fun link(entry: ResourceEntry,size: Int,seen: MutableSet<ResourceRef>): Icon {
         val info=shortcutInfo(entry) ?: return fallback(entry,size).copy(bitmap=LinkIcons.protocol("BROKEN",size),source="broken-link")
@@ -466,27 +832,29 @@ class ResourceIconResolver(context: Context) {
             ?: return fallback(entry,size).copy(bitmap=LinkIcons.protocol("BROKEN",size),label=label,source="broken-link")
         val base=Icon(null,"🔗",label,info.targetIsDirectory)
         CustomIconStore.decodeBase64Bitmap(info.iconBase64)?.let { return base.copy(bitmap=it,source="link-override") }
-        uriRule(info.targetUri,size)?.let { return base.copy(bitmap=it,source="uri-rule") }
+        uriRule(info.targetUri,size)?.let { return base.copy(bitmap=it,source="uri-rule",
+            authoritativeUri=target,sourceRevision=sourceRevision(target)) }
+        applicationIcon(target,label,size)?.let { return it }
         browserLocation(target,label,size)?.let { return it.copy(label=label) }
         val scheme=target.scheme.orEmpty().lowercase()
         resolveTarget(target,label,info.targetIsDirectory,info.targetMimeType,size,seen)?.let {return it.copy(label=label)}
         if(scheme=="content") {
-            val thumbnail=IconWork.bounded(lane="thumbnail:content") {
-                val flags=appContext.contentResolver.query(target,arrayOf(android.provider.DocumentsContract.Document.COLUMN_FLAGS),null,null,null)?.use {cursor ->
-                    if(cursor.moveToFirst())cursor.getLong(0) else 0L
-                } ?: 0L
-                if(flags and android.provider.DocumentsContract.Document.FLAG_SUPPORTS_THUMBNAIL.toLong()!=0L)
-                    android.provider.DocumentsContract.getDocumentThumbnail(appContext.contentResolver,target,android.graphics.Point(size,size),null)
-                else null
-            }
-            if(thumbnail!=null)return base.copy(bitmap=thumbnail,source="content-provider-thumbnail")
+            val thumbnail=documentThumbnail(target,size)
+            if(thumbnail!=null)return base.copy(bitmap=thumbnail,source="content-provider-thumbnail",
+                authoritativeUri=target,sourceRevision=sourceRevision(target))
         }
         if(scheme in setOf("http","https")) {
             val favicon=WebLinkIcons.request(appContext,info.targetUri) { notifyChanged(entry.uri) }
             if(favicon!=null)return base.copy(bitmap=favicon,source="favicon")
-            return base.copy(bitmap=theme.resolveSchemeIcon(scheme,size) ?: LinkIcons.protocol("WEB",size),source="scheme",pending=WebLinkIcons.pending(info.targetUri))
+            return base.copy(bitmap=theme.resolveSchemeIcon(scheme,size) ?: LinkIcons.protocol("WEB",size),
+                source="scheme",authoritativeUri=target,sourceRevision=sourceRevision(target),pending=WebLinkIcons.pending(info.targetUri))
         }
-        if(TermuxCommandLink.owns(target))return base.copy(bitmap=runtime.apps.getAppIconBitmap("com.termux",size,useDiskCache=false) ?: LinkIcons.protocol("SSH",size),source="provider-app")
+        if(TermuxCommandLink.owns(target)) {
+            val appUri = AppsUri.appUri("com.termux", "")
+            applicationIcon(appUri,label,size)?.let { return it }
+            return base.copy(bitmap=LinkIcons.protocol("SSH",size),source="scheme",
+                authoritativeUri=appUri,sourceRevision="app:com.termux:${runtime.apps.getAppItem("com.termux")?.lastUpdateTime ?: 0L}")
+        }
         if(scheme=="content") {
             val providerIcon=IconWork.bounded(lane="metadata:content") { val drawable=appContext.packageManager.resolveContentProvider(target.authority.orEmpty(),0)?.loadIcon(appContext.packageManager)
                 drawable?.let { android.graphics.Bitmap.createBitmap(size,size,Bitmap.Config.ARGB_8888).also { image -> it.setBounds(0,0,size,size);it.draw(android.graphics.Canvas(image)) } } }
@@ -495,7 +863,8 @@ class ResourceIconResolver(context: Context) {
         if(scheme in setOf("file","content"))return base.copy(bitmap=FileTypeIcons.bitmap(
             ResourceMetadata(target.lastPathSegment ?: "Document","application/octet-stream",null,null,false),size),source="provider-document-fallback")
         val protocol=if(ContainerUris.networkType(target)!=null)LinkIcons.networkProtocol(target,runtime.connections.list()) else scheme
-        return base.copy(bitmap=theme.resolveSchemeIcon(scheme,size) ?: LinkIcons.protocol(protocol,size),source="scheme")
+        return base.copy(bitmap=theme.resolveSchemeIcon(scheme,size) ?: LinkIcons.protocol(protocol,size),
+            source="scheme",authoritativeUri=target,sourceRevision=sourceRevision(target))
     }
     private fun resolveApkIcon(entry: ResourceEntry, size: Int): Bitmap? {
         if (runtime.local.owns(entry.uri)) {

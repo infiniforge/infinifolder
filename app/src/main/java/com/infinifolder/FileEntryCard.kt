@@ -18,17 +18,24 @@ class FileEntryCard(
     private val iconSizeDp: Int,
     private val dark: Boolean,
     private val selectedItem: Boolean = false,
-    private val onEmptyAreaLongPress: (() -> Boolean)? = null
+    private val onEmptyAreaLongPress: (() -> Boolean)? = null,
+    private val applicationCount: Int? = null,
+    missingProgramInitially: Boolean = false,
 ) {
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density).toInt()
     private val cardTheme = com.infinifolder.theme.ThemeManager.activeTheme
     private val fg = if (selectedItem) cardTheme.selectionText else cardTheme.textPrimary
+    private var missingProgram = missingProgramInitially
+    private fun nameColor() = if (missingProgram) {
+        if (dark) 0xFFFF8A80.toInt() else 0xFFB71C1C.toInt()
+    } else fg
     val container: LinearLayout = with(context) {
         val box = LinearLayout(this).apply {
             orientation = if (asGrid) LinearLayout.VERTICAL else LinearLayout.HORIZONTAL
             gravity = if (asGrid) (Gravity.TOP or Gravity.CENTER_HORIZONTAL) else Gravity.CENTER_VERTICAL
             clipChildren = false
             clipToPadding = false
+            alpha = if (missingProgram) 0.5f else 1f
             val hPad = if (asGrid) dp(2) else dp(10)
             val vPad = dp(4)
             setPadding(hPad, vPad, hPad, vPad)
@@ -49,6 +56,13 @@ class FileEntryCard(
             }
         }
         box
+    }
+
+    fun setMissingProgram(value: Boolean) {
+        if (missingProgram == value) return
+        missingProgram = value
+        container.alpha = if (value) 0.5f else 1f
+        if (this::nameView.isInitialized) nameView.setTextColor(nameColor())
     }
 
     fun attachIcon(rawIcon: View): FrameLayout = with(context) {
@@ -102,6 +116,39 @@ class FileEntryCard(
                     }
                 }
                 addView(linkBadge)
+            }
+            val isApplicationIcon = AppsUri.isAppUri(entry.uri) ||
+                entry.metadata.mimeType.equals("application/vnd.android.package-archive", ignoreCase = true) ||
+                entry.metadata.name.endsWith(".apk", ignoreCase = true)
+            if (isApplicationIcon) {
+                addView(TextView(context).apply {
+                    text = "A"
+                    textSize = 9f
+                    setTextColor(0xFFFFFFFF.toInt())
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    contentDescription = "Application"
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(if (dark) 0xFF2E7D32.toInt() else 0xFF388E3C.toInt())
+                    }
+                }, FrameLayout.LayoutParams(dp(16), dp(16), Gravity.TOP or Gravity.START))
+            } else if (entry.metadata.isDirectory && applicationCount != null) {
+                val count = applicationCount.coerceAtLeast(0)
+                addView(TextView(context).apply {
+                    text = if (count > 999) "999+" else count.toString()
+                    textSize = 8f
+                    setTextColor(0xFFFFFFFF.toInt())
+                    gravity = Gravity.CENTER
+                    includeFontPadding = false
+                    contentDescription = "$count applications"
+                    background = GradientDrawable().apply {
+                        shape = GradientDrawable.OVAL
+                        setColor(if (dark) 0xFF455A64.toInt() else 0xFF37474F.toInt())
+                    }
+                    val width = if (count > 99) dp(24) else dp(18)
+                    minimumWidth = width
+                }, FrameLayout.LayoutParams(dp(if (count > 99) 24 else 18), dp(18), Gravity.BOTTOM or Gravity.START))
             }
             if (!AppsUri.isAppsUri(entry.uri) && (!entry.metadata.canRead || !entry.metadata.canWrite)) {
                 val isNoRead = !entry.metadata.canRead
@@ -166,7 +213,7 @@ class FileEntryCard(
         }
         nameView = SmartFileNameTextView(this).apply {
             textSize = 14f
-            setTextColor(fg)
+            setTextColor(nameColor())
             typeface = if (cardTheme.fontMonospace) android.graphics.Typeface.MONOSPACE else android.graphics.Typeface.DEFAULT
             maxAllowedWidthPx = expandedLabelWidthPx.takeIf { it > 0 } ?: maxWidthPx
             setFileName(displayName, logicalDirectory)

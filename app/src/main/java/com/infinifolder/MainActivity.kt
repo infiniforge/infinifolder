@@ -101,6 +101,7 @@ import java.io.File
 import com.infinifolder.model.*
 import com.infinifolder.preview.CustomIconStore
 import com.infinifolder.preview.DirectoryIconResolver
+import com.infinifolder.preview.IconAuthority
 import com.infinifolder.preview.ImageFormats
 import com.infinifolder.preview.ThumbnailDecoder
 import com.infinifolder.ops.AppOperations
@@ -210,6 +211,14 @@ open class MainActivity : Activity(), DebugDumpObserver {
         const val ACTION_HOME_ITEM = "com.infinifolder.action.OPEN_HOME_ITEM"
         const val ACTION_HOME_ITEM_IN_APP = "com.infinifolder.action.OPEN_HOME_ITEM_IN_APP"
         const val ACTION_MOVE_SEARCH_RESULT = "com.infinifolder.action.MOVE_SEARCH_RESULT"
+        const val ACTION_OVERLAY_SHOW_PROPERTIES = "com.infinifolder.action.OVERLAY_SHOW_PROPERTIES"
+        const val ACTION_OVERLAY_OPEN_LINK_IN_SCRIBE = "com.infinifolder.action.OVERLAY_OPEN_LINK_IN_SCRIBE"
+        const val ACTION_OVERLAY_SHOW_APP_INFO = "com.infinifolder.action.OVERLAY_SHOW_APP_INFO"
+        const val ACTION_OVERLAY_CHANGE_ICON = "com.infinifolder.action.OVERLAY_CHANGE_ICON"
+        const val ACTION_OVERLAY_REMOVE_ENTRY = "com.infinifolder.action.OVERLAY_REMOVE_ENTRY"
+        const val ACTION_OVERLAY_UNINSTALL = "com.infinifolder.action.OVERLAY_UNINSTALL"
+        const val ACTION_OVERLAY_ADD_TO_HOME = "com.infinifolder.action.OVERLAY_ADD_TO_HOME"
+        const val ACTION_OVERLAY_QUEUE_AUDIO = "com.infinifolder.action.OVERLAY_QUEUE_AUDIO"
         const val EXTRA_MOVE_SOURCE_PARENT = "com.infinifolder.extra.MOVE_SOURCE_PARENT"
 
         private var applicationStorage: StorageProvider? = null
@@ -222,7 +231,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
     @Volatile private var visibleArtworkUris: Set<Uri> = emptySet()
     private var artworkRenderGeneration = 0
     private val artworkRefreshRunnable=Runnable {
-        if(!isFinishing && !isDestroyed) {renderCurrentContents();renderTree();renderPinnedContainers()}
+        if(!isFinishing && !isDestroyed) {renderTree();renderPinnedContainers()}
     }
     private var lastIconRegistryRevision=""
     @Volatile private var iconRegistryCheckGeneration = 0
@@ -598,7 +607,15 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }
     }
 
+    private var embeddedActionOverlay = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
+        embeddedActionOverlay = this is EmbeddedActionActivity &&
+            intent?.action in setOf(
+                ACTION_OVERLAY_SHOW_PROPERTIES,
+                ACTION_OVERLAY_OPEN_LINK_IN_SCRIBE,
+                ACTION_OVERLAY_QUEUE_AUDIO,
+            )
         com.infinifolder.viewer.DebugTools.activityStarting(this)
         val started = SystemClock.uptimeMillis()
         com.infinifolder.storage.DiagnosticLog.record("startup.browser.creating")
@@ -667,6 +684,14 @@ open class MainActivity : Activity(), DebugDumpObserver {
         pendingIconTargetUri = savedInstanceState?.getString("pending_icon_target_uri")?.let(Uri::parse)
         pendingIconTargetMime = savedInstanceState?.getString("pending_icon_target_mime")
         buildUi()
+        if (embeddedActionOverlay) {
+            root.visibility = View.GONE
+            window.setBackgroundDrawableResource(android.R.color.transparent)
+            window.statusBarColor = Color.TRANSPARENT
+            window.navigationBarColor = Color.TRANSPARENT
+            dispatchLaunchRequest(intent, restoring = false)
+            return
+        }
         if (desktopTransferOnly) {
             val request = DesktopTransferRequests.take(intent.getStringExtra(DesktopTransferRequests.TOKEN))
             if (intent.action != DesktopTransferRequests.ACTION || request == null) {
@@ -743,6 +768,78 @@ open class MainActivity : Activity(), DebugDumpObserver {
         dispatchLaunchRequest(intent, intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0)
     }
 
+    private fun handleOverlayEntryAction(request: Intent) {
+        val uri = request.data ?: return
+        if (request.action == ACTION_OVERLAY_SHOW_APP_INFO) {
+            val packageName = AppsUri.getPackageName(uri)?.takeIf { AppsUri.isAppUri(uri) }
+            if (packageName == null) {
+                Toast.makeText(this, "This program link is invalid", Toast.LENGTH_LONG).show()
+            } else if (isProgramInstalled(packageName)) {
+                showSystemProgramInfo(packageName)
+            } else {
+                offerProgramInstall(packageName)
+            }
+            return
+        }
+        if (request.action == ACTION_OVERLAY_UNINSTALL) {
+            val packageName = AppsUri.getPackageName(uri)?.takeIf { AppsUri.isAppUri(uri) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (packageName == null) {
+                    Toast.makeText(this, "This program is no longer available", Toast.LENGTH_LONG).show()
+                    return@runOnUiThread
+                }
+                uninstallApp(packageName)
+            }
+            return
+        }
+        io.execute {
+            val entry = provider.refForUri(uri)?.let { ref ->
+                (provider.stat(ref) as? ProviderResult.Success)?.value
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                if (entry == null) {
+                    Toast.makeText(this, "This item is no longer available", Toast.LENGTH_LONG).show()
+                    if (embeddedActionOverlay) finish()
+                    return@runOnUiThread
+                }
+                when (request.action) {
+                    ACTION_OVERLAY_SHOW_PROPERTIES -> showPropertiesDialog(entry)
+                    ACTION_OVERLAY_OPEN_LINK_IN_SCRIBE -> {
+                        openEntryAsTextInInfiniScribe(entry)
+                        if (embeddedActionOverlay) finish()
+                    }
+                    ACTION_OVERLAY_CHANGE_ICON -> changeIconForEntry(entry)
+                    ACTION_OVERLAY_REMOVE_ENTRY -> confirmDelete(entry)
+                    ACTION_OVERLAY_ADD_TO_HOME -> pinEntryToHome(entry)
+                    ACTION_OVERLAY_QUEUE_AUDIO -> {
+                        when {
+                            entry.metadata.isDirectory -> {
+                                launchMediaDirectoryInInfiniMedia(entry.uri, "Media from ${entry.metadata.name}")
+                                if (embeddedActionOverlay) finish()
+                            }
+                            ArchiveFormats.isDefaultBrowsableArchive(entry.metadata.name, entry.metadata.mimeType) ->
+                                playContainerMediaInMedia(
+                                    entry,
+                                    ArchiveUri.isArchiveUri(entry.uri),
+                                    finishActionOverlayAfterHandoff = embeddedActionOverlay,
+                                )
+                            MediaTypeDetector.detect(entry.metadata.name, entry.metadata.mimeType) == MediaType.AUDIO -> {
+                                launchMediaEntriesInInfiniMedia(listOf(entry), entry.metadata.name)
+                                if (embeddedActionOverlay) finish()
+                            }
+                            else -> {
+                                Toast.makeText(this, "This item cannot be queued in InfiniMedia", Toast.LENGTH_SHORT).show()
+                                if (embeddedActionOverlay) finish()
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /** Launch data is a one-shot command, never part of the browser's restored state. */
     private fun dispatchLaunchRequest(request: Intent?, restoring: Boolean) {
         val launch = request?.let(::Intent)
@@ -750,6 +847,14 @@ open class MainActivity : Activity(), DebugDumpObserver {
         // A fresh browser launch also cancels older asynchronous resource opens.
         browserNavigationGeneration++
         if (launch == null) return
+        if (launch.action == ACTION_OVERLAY_SHOW_PROPERTIES || launch.action == ACTION_OVERLAY_OPEN_LINK_IN_SCRIBE ||
+            launch.action == ACTION_OVERLAY_SHOW_APP_INFO ||
+            launch.action == ACTION_OVERLAY_CHANGE_ICON || launch.action == ACTION_OVERLAY_REMOVE_ENTRY ||
+            launch.action == ACTION_OVERLAY_UNINSTALL || launch.action == ACTION_OVERLAY_ADD_TO_HOME ||
+            launch.action == ACTION_OVERLAY_QUEUE_AUDIO) {
+            handleOverlayEntryAction(launch)
+            return
+        }
         if (launch.action == ACTION_MOVE_SEARCH_RESULT) {
             val uri = launch.data
             if (uri == null) Toast.makeText(this, "The search result is unavailable", Toast.LENGTH_LONG).show()
@@ -2055,7 +2160,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
     }
 
     /** Ask InfiniMedia to enumerate a folder or browsable container through libinfiniselect. */
-    private fun playContainerMediaInMedia(entry: ResourceEntry, entryIsInsideArchive: Boolean) {
+    private fun playContainerMediaInMedia(
+        entry: ResourceEntry,
+        entryIsInsideArchive: Boolean,
+        finishActionOverlayAfterHandoff: Boolean = false,
+    ) {
         val loadingToken = beginEntryActionLoading("Opening ${entry.metadata.name} in InfiniMedia…") ?: return
         io.execute {
             val directory = runCatching {
@@ -2079,6 +2188,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 finishEntryActionLoading(loadingToken)
                 if (!isFinishing && !isDestroyed) {
                     launchMediaDirectoryInInfiniMedia(directory, "Media from ${entry.metadata.name}")
+                    if (finishActionOverlayAfterHandoff && !isFinishing) finish()
                 }
             }
         }
@@ -5013,12 +5123,19 @@ open class MainActivity : Activity(), DebugDumpObserver {
                         if (requestGeneration != loadGeneration || homeMode || current != uri) return@runOnUiThread
                         when (result) {
                             is ProviderResult.Success -> {
+                                val sameListing = renderedFileLocation == uri && entries == result.value
                                 entries = result.value
                                 val iconIndex = java.util.concurrent.CompletableFuture<Unit>()
                                 directoryIconIndexReady = iconIndex
                                 listingIsLoading = result.isLoading
                                 listingNotice = result.notice
                                 updateListingStatus(result.notice, result.isLoading, loadingAttempt)
+                                // Every load advances loadGeneration and cancels the previous
+                                // cards' artwork callbacks. Even identical rows need fresh
+                                // callbacks; renderEntries preserves this location's scroll
+                                // position and reuses authoritative bitmap caches.
+                                com.infinifolder.storage.DiagnosticLog.record("artwork.listing.rebind",
+                                    "uri=$uri generation=$requestGeneration unchanged=$sameListing entries=${entries.size}")
                                 renderEntries()
                                 // Default icons and the valid listing are already on screen.
                                 // Index sibling artwork and parent links afterward, away from
@@ -5061,9 +5178,12 @@ open class MainActivity : Activity(), DebugDumpObserver {
                                 }
                             }
                             is ProviderResult.Failure -> {
-                                entries = emptyList(); listingIsLoading = false; listingError = result.message
+                                val keepRows = renderedFileLocation == uri
+                                if (!keepRows) entries = emptyList()
+                                listingIsLoading = false; listingError = result.message
                                 updateEntryLoadingFeedback()
-                                status.text = result.message; renderEntries()
+                                status.text = result.message
+                                if (!keepRows) renderEntries()
                                 val failureCause = result.cause
                                 if (failureCause != null && com.infinifolder.viewer.CacheFailureUi.offerCopy(this, failureCause,
                                         if (ArchiveUri.isArchiveUri(uri)) ArchiveUri.getSourceUri(uri) else uri)) return@runOnUiThread
@@ -5075,10 +5195,13 @@ open class MainActivity : Activity(), DebugDumpObserver {
                                 }
                             }
                             is ProviderResult.Unsupported -> {
-                                entries = emptyList(); listingIsLoading = false
+                                val keepRows = renderedFileLocation == uri
+                                if (!keepRows) entries = emptyList()
+                                listingIsLoading = false
                                 updateEntryLoadingFeedback()
                                 listingError = "This provider cannot list this folder."
-                                status.text = listingError; renderEntries()
+                                status.text = listingError
+                                if (!keepRows) renderEntries()
                             }
                         }
                     } catch (t: Throwable) {
@@ -5596,10 +5719,25 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }
     }
 
+    private fun applicationBadgeCount(entry: ResourceEntry): Int? {
+        if (!entry.metadata.isDirectory) return null
+        return when {
+            AppsUri.isCategoryUri(entry.uri) -> appsProvider.getCategoryAppCount(entry.metadata.name)
+            AppsUri.isRoot(entry.uri) -> appsProvider.getCategories().sumOf(appsProvider::getCategoryAppCount)
+            else -> null
+        }
+    }
+
     private fun entryCard(entry: ResourceEntry, asGrid: Boolean): View {
         val artworkIndexReady = directoryIconIndexReady
         val isSelected = selectedUris.contains(entry.uri)
-        val card = FileEntryCard(this, entry, asGrid, iconSizeDp, dark, isSelected, ::onEmptyAreaLongPress)
+        val isShortcut = ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType)
+        val shortcut = if (isShortcut) shortcutCache.get(entry.uri.toString())
+            ?: resourceIconResolver.peekShortcut(entry)?.also { shortcutCache.put(entry.uri.toString(), it) }
+        else null
+        val card = FileEntryCard(this, entry, asGrid, iconSizeDp, dark, isSelected,
+            ::onEmptyAreaLongPress, applicationBadgeCount(entry),
+            missingProgramInitially = missingProgramTarget(entry, shortcut))
         val box = card.container
         if (!asGrid) {
             // List rows must span the pane so blank row space remains part of the
@@ -5611,30 +5749,47 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }
         val sideDp = if (asGrid) iconSizeDp else 44
         val sidePx = dp(sideDp)
-        val isShortcut = ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType)
-        val shortcut = if (isShortcut) shortcutCache.get(entry.uri.toString()) else null
 
         val effectiveMeta=entry.metadata
-        val rawIcon=FileIconView.createDefault(this,entry,effectiveMeta,asGrid,iconSizeDp)
+        val artworkSize = dp(if (asGrid) iconSizeDp else 44)
+        val cachedFirstFrame = resourceIconResolver.peekCached(entry, artworkSize)
+        val rawIcon=FileIconView.createDefault(this,entry,effectiveMeta,asGrid,iconSizeDp).apply {
+            if (cachedFirstFrame != null) {
+                tag = cachedFirstFrame
+                if (cachedFirstFrame.bitmap != null) setImageBitmap(cachedFirstFrame.bitmap)
+                else setImageDrawable(null)
+            }
+        }
         val icon = card.attachIcon(rawIcon)
         // Shared stale-while-refresh artwork; source access stays in the visible-card worker.
         run {
-            val artworkSize = dp(if (asGrid) iconSizeDp else 44)
             val artworkGeneration = loadGeneration
             val cardRender = artworkRenderGeneration
-            var authoritativeApplied = false
+            // A stale first-frame bitmap stays visible, but must not suppress
+            // the resolver pass that can replace a generic icon with new theme art.
+            var authoritativeApplied = cachedFirstFrame?.let { it.bitmap != null && !it.pending } == true
             fun applyArtwork(artwork: ResourceIconResolver.Icon) {
                 if (artworkGeneration != loadGeneration || cardRender != artworkRenderGeneration || isDestroyed) return
                 val metadata = if (artwork.mimeType.isNotBlank())
                     effectiveMeta.copy(mimeType = artwork.mimeType) else effectiveMeta
                 card.metaView?.text = metadataLine(entry.copy(metadata = metadata))
-                val bitmap=artwork.bitmap ?: return
-                val image = IconImageView(this).apply {
-                    scaleType = ImageView.ScaleType.FIT_CENTER
-                    setImageBitmap(bitmap)
+                val image: View = artwork.bitmap?.let { bitmap ->
+                    IconImageView(this).apply {
+                        scaleType = ImageView.ScaleType.FIT_CENTER
+                        setImageBitmap(bitmap)
+                        contentDescription="${artwork.mimeType} ${artwork.source}"
+                        tag=artwork
+                    }
+                } ?: TextView(this).apply {
+                    text=artwork.fallback
+                    textSize=(if(asGrid) iconSizeDp else 44) * .72f
+                    gravity=Gravity.CENTER
+                    includeFontPadding=false
                     contentDescription="${artwork.mimeType} ${artwork.source}"
                     tag=artwork
                 }
+                if (entry.metadata.isDirectory) com.infinifolder.storage.DiagnosticLog.record("artwork.directory.applied",
+                    "name=${entry.metadata.name} source=${artwork.source} bitmap=${artwork.bitmap?.generationId} pending=${artwork.pending} authority=${artwork.authority}")
                 icon.tag=artwork
                 if (icon.childCount > 0) icon.removeViewAt(0)
                 icon.addView(image, 0, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
@@ -5668,9 +5823,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
                                     "name=${entry.metadata.name} queueMs=${readStartedAt - queuedAt} readMs=${readyAt - readStartedAt} uiMs=${appliedAt - readyAt}")
                             }
                         }
-                        return@cacheRead
+                        if(!resourceIconResolver.needsResolution(entry)) return@cacheRead
                     }
-                    if(entry.metadata.isDirectory) {
+                    if(cachedIcon == null && entry.metadata.isDirectory) {
                         val baseline=resourceIconResolver.directoryTheme(entry,artworkSize).copy(pending=true)
                         runOnUiThread { if(!authoritativeApplied)applyArtwork(baseline) }
                     }
@@ -5699,7 +5854,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
                                 "name=${entry.metadata.name} source=${resolved.source} preSourceMs=${sourceQueuedAt-queuedAt} queueMs=${sourceStartedAt-sourceQueuedAt} resolveMs=${sourceFinishedAt-sourceStartedAt} uiMs=${displayedAt-sourceFinishedAt}")
                             authoritativeApplied = true
                             if (isShortcut) {
-                                resourceIconResolver.peekShortcut(entry)?.let { shortcutCache.put(entry.uri.toString(), it) }
+                                resourceIconResolver.peekShortcut(entry)?.let {
+                                    shortcutCache.put(entry.uri.toString(), it)
+                                    card.setMissingProgram(missingProgramTarget(entry, it))
+                                }
                                 card.nameView.setFileName("${resolved.label} ↗", resolved.directory)
                             }
                             if (resolved.bitmap != null) {
@@ -5721,6 +5879,17 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     artworkGeneration == loadGeneration && cardRender == artworkRenderGeneration && !isDestroyed) {
                     authoritativeApplied = false
                     startArtwork()
+                }
+            }
+            if (isShortcut && shortcut == null) ResourceArtworkCache.reads.execute {
+                val loaded = runCatching { resourceIconResolver.shortcutInfo(entry) }.getOrNull()
+                runOnUiThread {
+                    if (loaded != null && box.isAttachedToWindow &&
+                        artworkGeneration == loadGeneration && cardRender == artworkRenderGeneration && !isDestroyed
+                    ) {
+                        shortcutCache.put(entry.uri.toString(), loaded)
+                        card.setMissingProgram(missingProgramTarget(entry, loaded))
+                    }
                 }
             }
             if(!authoritativeApplied)registerVisibleCardProbe(box, artworkGeneration, startArtwork)
@@ -6018,7 +6187,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }
 
         val mimeFile = customIconStore.getMimeIconFile(mimeKey) ?: return frame
-        val previewKey = "mime-icon:$mimeKey:${mimeFile.lastModified()}:$sidePx"
+        val previewKey = "mime-icon:$mimeKey:${iconThemeManager.revision()}:${mimeFile.lastModified()}:$sidePx"
         val cached = thumbnailCache.get(previewKey)
         if (cached != null) {
             image.setImageBitmap(cached)
@@ -6101,17 +6270,30 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }
         return frame
     }
-    private fun cacheDirectoryIconListing(dirUri: Uri, dirRef: ResourceRef?, contents: List<ResourceEntry>,complete:Boolean=true): Uri? {
-        ResourceIconSidecars.observe(contents, dirUri,complete=complete,fresh=true)
-        val bestUri = DirectoryIconResolver.findBestIcon(contents)?.uri
+    private fun cacheDirectoryIconListing(dirUri: Uri, dirRef: ResourceRef?, contents: List<ResourceEntry>, complete:Boolean=true): Uri? {
+        val presentation = com.infinifolder.overlay.EmbeddedDirectoryLayout.read(contents, provider::openRead)
+        DirectoryIconPresentation.observe(contents, presentation?.directoryIcons)
+        ResourceIconSidecars.observe(contents, dirUri, complete=complete, fresh=true)
+        val ref = dirRef ?: runCatching { resourceRef(dirUri) }.getOrNull() ?: return null
+        val listed = contents.firstOrNull()?.takeIf { it.uri == dirUri }
+        val entry = listed?.takeIf { it.metadata.isDirectory } ?: ResourceEntry(
+            ref,
+            ResourceMetadata(dirUri.lastPathSegment?.substringAfterLast('/')?.ifBlank { "Folder" } ?: "Folder",
+                "vnd.android.document/directory", null, null, true),
+            dirUri,
+        )
+        val authority = resourceIconResolver.authoritativeDescriptor(entry)
+        val bestUri = authority.sourceUri?.takeIf {
+            authority.authority == IconAuthority.DIRECTORY_COVER || authority.authority == IconAuthority.EXPLICIT_OVERRIDE
+        }
         val value = bestUri?.toString() ?: ""
-        dirRef?.let { directoryIconCache.put("${it.providerId}:${it.documentId}", value) }
+        directoryIconCache.put("${ref.providerId}:${ref.documentId}", value)
         directoryIconCache.put("tree:$dirUri", value)
         if (ArchiveUri.isArchiveUri(dirUri) && ArchiveUri.getEntryPath(dirUri).isEmpty()) {
             ArchiveUri.getSourceUri(dirUri)?.let { sourceUri ->
                 directoryIconCache.put("tree:$sourceUri", value)
-                runCatching { resourceRef(sourceUri) }.getOrNull()?.let { sRef ->
-                    directoryIconCache.put("${sRef.providerId}:${sRef.documentId}", value)
+                runCatching { resourceRef(sourceUri) }.getOrNull()?.let { sourceRef ->
+                    directoryIconCache.put("${sourceRef.providerId}:${sourceRef.documentId}", value)
                 }
             }
         }
@@ -6127,34 +6309,38 @@ open class MainActivity : Activity(), DebugDumpObserver {
         return entry.uri to entry.ref
     }
 
-    private fun findDirectoryIcon(entry: ResourceEntry): Uri? {
+    private fun directoryArtworkEntry(entry: ResourceEntry): ResourceEntry {
         val (targetUri, targetRef) = resolveContainerDirectoryUri(entry)
-        (resourceIconResolver.sidecar(entry) ?: resourceIconResolver.sidecar(targetUri, entry.metadata.name))?.uri?.let { return it }
-        val known = ResourceIconSidecars.directory(targetUri)
-        if (known != null) return known.entry?.uri
-        if (localProvider.owns(targetUri)) {
-            return try {
-                val dir = localProvider.fileFor(targetUri)
-                if (!dir.isDirectory) return null
-                val files = dir.listFiles() ?: return null
-                val candidateFiles = files.filter { file ->
-                    !file.isDirectory && (
-                        DirectoryIconResolver.isDirectoryIconFileName(file.name) ||
-                        ImageFormats.extension(file.name) in ImageFormats.decodableExtensions
-                    )
-                }
-                if (candidateFiles.isEmpty()) return null
-                val entries = candidateFiles.map { localProvider.entry(it) }
-                DirectoryIconResolver.findBestIcon(entries)?.uri
-            } catch (_: Exception) { null }
-        }
-        return try {
-            val result = provider.list(targetRef)
-            if (result is ProviderResult.Success) {
-                cacheDirectoryIconListing(targetUri, targetRef, result.value)
-            } else null
-        } catch (_: Exception) { null }
+        if (targetUri == entry.uri && entry.metadata.isDirectory) return entry
+        return ResourceEntry(targetRef,
+            ResourceMetadata(entry.metadata.name, "vnd.android.document/directory", null,
+                entry.metadata.modifiedAtMillis, true), targetUri)
     }
+
+    private fun cachedDirectoryIconSource(entry: ResourceEntry): String? {
+        val directory = directoryArtworkEntry(entry)
+        if (resourceIconResolver.needsResolution(entry) ||
+            (directory.uri != entry.uri && resourceIconResolver.needsResolution(directory))) return null
+        val candidates = buildList {
+            add(resourceIconResolver.authoritativeDescriptor(entry))
+            if (directory.uri != entry.uri) add(resourceIconResolver.authoritativeDescriptor(directory))
+        }
+        return candidates.filter { it.authority >= IconAuthority.DIRECTORY_COVER }
+            .maxWithOrNull(compareBy<ResourceIconResolver.AuthorityDescriptor> { it.authority }
+                .thenBy { it.sourceUri?.toString().orEmpty() })?.sourceUri?.toString()
+    }
+
+    private fun findDirectoryIcon(entry: ResourceEntry): Uri? {
+        val directory = directoryArtworkEntry(entry)
+        val candidates = buildList {
+            add(resourceIconResolver.resolve(entry, dp(64)))
+            if (directory.uri != entry.uri) add(resourceIconResolver.resolve(directory, dp(64)))
+        }
+        return candidates.filter { it.authority >= IconAuthority.DIRECTORY_COVER }
+            .maxWithOrNull(compareBy<ResourceIconResolver.Icon> { it.authority }
+                .thenBy { it.authoritativeUri?.toString().orEmpty() })?.authoritativeUri
+    }
+
     private fun findDirectoryIcon(uri: Uri): Uri? {
         val boundUri = com.infinifolder.storage.ContainerUris.resolve(
             uri,
@@ -6162,13 +6348,14 @@ open class MainActivity : Activity(), DebugDumpObserver {
         ) ?: uri
         val isLocalDir = localProvider.owns(boundUri) && runCatching { localProvider.fileFor(boundUri).isDirectory }.getOrDefault(false)
         val targetUri = if (!isLocalDir && !ArchiveUri.isArchiveUri(boundUri) && !boundUri.path.orEmpty().endsWith('/') &&
-            ArchiveFormats.isDefaultBrowsableArchive(boundUri.lastPathSegment?.substringAfterLast('/').orEmpty(), "")) {
+            ArchiveFormats.isDefaultBrowsableArchive(boundUri.lastPathSegment?.substringAfterLast('/') ?: "", "")) {
             ArchiveUri.toArchiveUri(boundUri)
         } else {
             boundUri
         }
         val ref = try { resourceRef(targetUri) } catch (_: Exception) { return null }
-        val entry = ResourceEntry(ref, ResourceMetadata("", "", null, null, true), targetUri)
+        val entry = ResourceEntry(ref, ResourceMetadata(targetUri.lastPathSegment?.substringAfterLast('/') ?: "Folder",
+            "vnd.android.document/directory", null, null, true), targetUri)
         return findDirectoryIcon(entry)
     }
     private fun directoryPreview(
@@ -6224,41 +6411,15 @@ open class MainActivity : Activity(), DebugDumpObserver {
         frame.addView(placeholder)
         frame.addView(image)
 
-        val cachedUriString = directoryIconCache.get(dirKey) ?: directoryIconCache.get("tree:$containerUri")
-        if (cachedUriString == "") {
-            return frame
-        }
-        if (cachedUriString != null) {
-            val previewKey = "dir-icon:$dirKey:$cachedUriString:$sidePx"
-            val cached = thumbnailCache.get(previewKey) ?: thumbnailCache.get("dir-icon:$dirKey:$cachedUriString")
-            if (cached != null) {
-                image.setImageBitmap(cached)
-                placeholder.visibility = View.GONE
-                return frame
-            }
-        }
-
-        // Remote listings share the provider's metadata channel. Do not enumerate
-        // every visible subdirectory for artwork ahead of an explicit navigation.
-        // Already observed or cached icons can still be displayed above.
-        if (cachedUriString == null && ContainerUris.networkType(containerUri) != null) return frame
+        val cachedUriString = cachedDirectoryIconSource(entry)
 
         val generation = loadGeneration
         val hostView = cardView ?: frame
         val probeAction: () -> Unit = {
             imageIo.execute {
                 if ((!probeImmediately && generation != loadGeneration) || isFinishing || isDestroyed) return@execute
-                val iconUri = if (cachedUriString != null) {
-                    Uri.parse(cachedUriString)
-                } else {
-                    val resolved = findDirectoryIcon(entry)
-                    val resolvedStr = resolved?.toString() ?: ""
-                    directoryIconCache.put(dirKey, resolvedStr)
-                    directoryIconCache.put("tree:$containerUri", resolvedStr)
-                    resolved
-                }
+                val iconUri = if (cachedUriString != null) Uri.parse(cachedUriString) else findDirectoryIcon(entry)
                 if (iconUri == null) return@execute
-
                 val previewKey = "dir-icon:$dirKey:$iconUri:$sidePx"
                 val bitmap = thumbnailCache.get(previewKey) ?: thumbnailDecoder.decode(iconUri, sidePx)
                 if (bitmap != null) {
@@ -6273,11 +6434,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 }
             }
         }
-        if (probeImmediately) {
-            probeAction()
-        } else {
-            registerVisibleCardProbe(hostView, generation, probeAction)
-        }
+        if (probeImmediately) probeAction() else registerVisibleCardProbe(hostView, generation, probeAction)
         return frame
     }
     private fun appPreview(packageName: String?, asGrid: Boolean, cardView: View? = null): View {
@@ -6358,31 +6515,65 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 Toast.makeText(this, "Cannot launch app: ${e.message}", Toast.LENGTH_SHORT).show()
             }
         } else {
-            try {
-                val settingsIntent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
-                    data = Uri.parse("package:$packageName")
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                startViewerActivity(settingsIntent)
-            } catch (e: Exception) {
-                revealBrowserAfterExternalLaunch()
-                Toast.makeText(this, "Cannot open settings for $packageName: ${e.message}", Toast.LENGTH_SHORT).show()
-            }
+            if (isProgramInstalled(packageName)) showSystemProgramInfo(packageName)
+            else offerProgramInstall(packageName)
         }
+    }
+
+    private fun isProgramInstalled(packageName: String): Boolean =
+        runCatching { packageManager.getApplicationInfo(packageName, 0) }.isSuccess
+
+    private fun missingProgramTarget(entry: ResourceEntry, shortcut: ShortcutInfo? = null): Boolean {
+        val target = if (AppsUri.isAppUri(entry.uri)) entry.uri else shortcut?.targetUri
+            ?.let { runCatching { Uri.parse(it) }.getOrNull() }
+            ?.takeIf { AppsUri.isAppUri(it) }
+        val packageName = target?.let(AppsUri::getPackageName) ?: return false
+        return !isProgramInstalled(packageName)
+    }
+
+    private fun showSystemProgramInfo(packageName: String) {
+        val settingsIntent = Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { startViewerActivity(settingsIntent) }
+            .onFailure { error ->
+                Toast.makeText(this, "Cannot open settings for $packageName: ${error.message}", Toast.LENGTH_SHORT).show()
+            }
+    }
+
+    private fun offerProgramInstall(packageName: String) {
+        val playMarket = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${Uri.encode(packageName)}"))
+        val playWeb = Intent(Intent.ACTION_VIEW,
+            Uri.parse("https://play.google.com/store/apps/details?id=${Uri.encode(packageName)}"))
+        dialogBuilder()
+            .setTitle("$packageName is not installed")
+            .setMessage("Would you like to look for it in Google Play or another installed store?")
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Find app") { _, _ ->
+                val hasStore = runCatching {
+                    packageManager.queryIntentActivities(playMarket, PackageManager.MATCH_DEFAULT_ONLY).isNotEmpty()
+                }.getOrDefault(false)
+                val target = if (hasStore) playMarket else playWeb
+                runCatching { startActivity(Intent.createChooser(target, "Find $packageName")) }
+                    .onFailure { error ->
+                        Toast.makeText(this, error.message ?: "No store can open this app listing", Toast.LENGTH_LONG).show()
+                    }
+            }
+            .show()
     }
 
     private fun uninstallApp(packageName: String) {
         try {
             val intent = Intent(Intent.ACTION_UNINSTALL_PACKAGE).apply {
-                data = Uri.parse("package:$packageName")
-                putExtra(Intent.EXTRA_RETURN_RESULT, true)
+                data = Uri.fromParts("package", packageName, null)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             startActivity(intent)
         } catch (_: Exception) {
             try {
                 val intent = Intent(Intent.ACTION_DELETE).apply {
-                    data = Uri.parse("package:$packageName")
+                    data = Uri.fromParts("package", packageName, null)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 }
                 startActivity(intent)
@@ -7219,7 +7410,12 @@ open class MainActivity : Activity(), DebugDumpObserver {
         pendingPinBoardAfterAccess = false
         waitingForStorageAccess = false
         hadStorageAccess = granted
-        if (changed) resourceIconResolver.invalidate()
+        if (changed) {
+            val visibleLocalTargets = (entryIconViews.keys + homeItems.flatMap { item ->
+                listOfNotNull(item.treeUri, item.initialUri, item.linkEntry?.uri)
+            }).filter(localProvider::owns)
+            resourceIconResolver.rescanTargets(visibleLocalTargets)
+        }
         if (openBoard && !(homeMode && homePage == "root")) {
             updateHomeStorageAccessBadges()
             rebuildTreeRoots()
@@ -7916,7 +8112,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
         val top = location[1].toFloat()
         val right = left + scroller.width
         val bottom = top + scroller.height
-        if (screenX < left || screenX >= right) return null
+        // Drag-location events also reach the root while the pointer is over the
+        // toolbar, breadcrumbs, or other space outside the scrolling pane. Keep
+        // edge scrolling confined to the pane itself so a drag above the
+        // breadcrumb row cannot keep scrolling the file list.
+        if (screenX < left || screenX >= right || screenY < top || screenY >= bottom) return null
 
         val edge = if (tree) scroller.height / 6f else dp(64).toFloat()
         val topProgress = ((top + edge - screenY) / edge).coerceIn(0f, 1f)
@@ -8970,8 +9170,28 @@ open class MainActivity : Activity(), DebugDumpObserver {
     }
 
     private fun showContainerPinMenu(entry: ResourceEntry, destination: Uri) {
+        val cachedShortcut = shortcutCache.get(entry.uri.toString())
+        if (cachedShortcut == null && ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType)) {
+            io.execute {
+                val loaded = readShortcutInfo(entry)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) showPreparedContainerPinMenu(entry, destination, loaded)
+                }
+            }
+            return
+        }
+        showPreparedContainerPinMenu(entry, destination, cachedShortcut)
+    }
+
+    private fun showPreparedContainerPinMenu(entry: ResourceEntry, destination: Uri, shortcut: ShortcutInfo?) {
         val saved = pinnedContainers.firstOrNull { sameResourceUri(it.destination, destination) }
-        val pin = saved ?: PinnedContainer(entry, destination, shortcutCache.get(entry.uri.toString())?.displayNameOverride)
+        val pin = saved ?: PinnedContainer(entry, destination, shortcut?.displayNameOverride)
+        val programUri = when {
+            AppsUri.isAppUri(entry.uri) -> entry.uri
+            else -> shortcut?.targetUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                ?.takeIf { AppsUri.isAppUri(it) }
+        }
+        val programPackage = programUri?.let { AppsUri.getPackageName(it) }
         val actions = mutableListOf(if (pin.container) "Open container" else "Open", if (saved != null) "Unpin" else "Pin to top")
         if (saved != null) {
             actions.add(1, "Properties")
@@ -8980,12 +9200,25 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }
         if (!pinBoard.contains(entry.uri) && !entry.metadata.isDirectory &&
             ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType)) actions += "Link properties"
+        val canOpenLinkFileInScribe = !entry.metadata.isSymbolicLink && entry.metadata.canRead &&
+            ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType) &&
+            CompanionViewerDefaults.installedScribeComponent(this) != null
+        if (canOpenLinkFileInScribe) actions += "Open link file in InfiniScribe"
+        if (programPackage != null) {
+            if ("Properties" !in actions) actions += "Properties"
+            actions += "Program info"
+            actions += "Uninstall"
+        }
         showGroupedMenuDialog(pin.name, groups = listOf(actions)) { action ->
             when (action) {
                 "Open", "Open container" -> openPinnedContainer(pin)
                 "Rename" -> renameEntry(pin.entry)
                 "Properties" -> showPropertiesDialog(pin.entry)
                 "Link properties" -> showPropertiesDialog(pin.entry)
+                "Open link file in InfiniScribe" -> openEntryAsTextInInfiniScribe(pin.entry)
+                "Program info" -> if (isProgramInstalled(programPackage.orEmpty()))
+                    showSystemProgramInfo(programPackage.orEmpty()) else offerProgramInstall(programPackage.orEmpty())
+                "Uninstall" -> programPackage?.let(::uninstallApp)
                 "Unpin" -> unpinContainer(destination)
                 "Delete link" -> if (ensurePinBoardAccess { confirmDelete(pin.entry) { refreshPinBoard() } })
                     confirmDelete(pin.entry) { refreshPinBoard() }
@@ -9071,9 +9304,21 @@ open class MainActivity : Activity(), DebugDumpObserver {
         val side = dp(sideDp)
         for (storedPin in pinnedContainers.toList()) {
             var pin = storedPin
-            val fileCard = FileEntryCard(this, pin.entry, true, sideDp, dark)
+            val pinShortcut = shortcutCache.get(pin.entry.uri.toString())
+                ?: resourceIconResolver.peekShortcut(pin.entry)
+            val fileCard = FileEntryCard(this, pin.entry, true, sideDp, dark,
+                applicationCount = applicationBadgeCount(pin.entry),
+                missingProgramInitially = missingProgramTarget(pin.entry, pinShortcut))
             val card = fileCard.container.apply { minimumWidth = dp(48); minimumHeight = dp(48) }
-            val iconHolder = fileCard.attachIcon(FileIconView.createDefault(this, pin.entry, pin.entry.metadata, true, sideDp))
+            val cachedPinIcon = resourceIconResolver.peekCached(pin.entry, side)
+            val initialPinIcon = FileIconView.createDefault(this, pin.entry, pin.entry.metadata, true, sideDp).apply {
+                if (cachedPinIcon != null) {
+                    tag = cachedPinIcon
+                    if (cachedPinIcon.bitmap != null) setImageBitmap(cachedPinIcon.bitmap)
+                    else setImageDrawable(null)
+                }
+            }
+            val iconHolder = fileCard.attachIcon(initialPinIcon)
             fileCard.addLabels(pin.name, pin.container, dp(96), "")
             val label = fileCard.nameView.apply { textSize = 10f; maxLines = 1 }
             fun bindTarget() {
@@ -11003,7 +11248,6 @@ open class MainActivity : Activity(), DebugDumpObserver {
                         .setMessage("Use this icon theme? MIME and URI overrides will be preserved.")
                         .setPositiveButton("Apply") { _, _ ->
                             iconThemeManager.setActiveTheme(theme?.id)
-                            resourceIconResolver.invalidate(); thumbnailCache.evictAll()
                             renderCurrentContents(); rebuildTreeRoots(); showRows()
                         }.setNegativeButton("Cancel", null).show()
                 }
@@ -11094,7 +11338,6 @@ open class MainActivity : Activity(), DebugDumpObserver {
                         .setMessage("Successfully installed icon theme '${info.name}'.\n\nWould you like to activate it now?")
                         .setPositiveButton("Activate") { _, _ ->
                             iconThemeManager.setActiveTheme(info.id)
-                            thumbnailCache.evictAll()
                             renderCurrentContents()
                             rebuildTreeRoots()
                             Toast.makeText(this, "Active icon theme: ${info.name}", Toast.LENGTH_SHORT).show()
@@ -11144,7 +11387,6 @@ open class MainActivity : Activity(), DebugDumpObserver {
                         .setMessage("Successfully installed icon theme '${info.name}'.\n\nWould you like to activate it now?")
                         .setPositiveButton("Activate") { _, _ ->
                             iconThemeManager.setActiveTheme(info.id)
-                            thumbnailCache.evictAll()
                             renderCurrentContents()
                             rebuildTreeRoots()
                             Toast.makeText(this, "Active icon theme: ${info.name}", Toast.LENGTH_SHORT).show()
@@ -12126,7 +12368,16 @@ open class MainActivity : Activity(), DebugDumpObserver {
     }
 
     private fun showPropertiesDialog(entry: ResourceEntry) {
-        showEntriesPropertiesDialog(listOf(entry), entry.metadata.name)
+        if (ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType) &&
+            shortcutCache.get(entry.uri.toString()) == null
+        ) {
+            io.execute {
+                readShortcutInfo(entry)
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed) showEntriesPropertiesDialog(listOf(entry), entry.metadata.name)
+                }
+            }
+        } else showEntriesPropertiesDialog(listOf(entry), entry.metadata.name)
     }
 
     private fun showEntriesPropertiesDialog(items: List<ResourceEntry>, title: String? = null) {
@@ -12411,20 +12662,59 @@ open class MainActivity : Activity(), DebugDumpObserver {
             }
         }
 
-        // If app or category, show app info
-        if (isSingle && AppsUri.isAppUri(currentEntry.uri)) {
-            val pkg = AppsUri.getPackageName(currentEntry.uri)
-            val appItem = if (pkg != null) appsProvider.getAppItem(pkg) else null
-            if (pkg != null) propertyRow("Package", textValue(pkg))
-            if (appItem?.versionName != null) propertyRow("Version", textValue(appItem.versionName.orEmpty()))
-            val cat = appItem?.category ?: AppsUri.getCategoryName(currentEntry.uri)
-            if (cat != null) propertyRow("Category", textValue(cat))
-            val extractable = if (appItem?.canExtract == true) "Yes (can be copied / moved / archived)" else "No (restricted platform access)"
-            propertyRow("Extractable", textValue(extractable))
-            if (appItem?.sourceDir?.isNotEmpty() == true) propertyRow("APK Path", textValue(appItem.sourceDir))
+        // App shortcuts expose the same program details and uninstall action as app entries.
+        val propertiesProgramUri = when {
+            isSingle && AppsUri.isAppUri(currentEntry.uri) -> currentEntry.uri
+            isSingle && isShortcut -> shortcut?.targetUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                ?.takeIf { AppsUri.isAppUri(it) }
+            else -> null
+        }
+        val propertiesProgramPackage = propertiesProgramUri?.let { AppsUri.getPackageName(it) }
+        val propertiesProgram = propertiesProgramPackage?.let(appsProvider::getAppItem)
+        if (isSingle && propertiesProgramPackage != null) {
+            if (propertiesProgramUri != currentEntry.uri) {
+                propertyRow("Program", textValue(propertiesProgram?.label ?: currentEntry.metadata.name))
+            }
+            propertyRow("Package", textValue(propertiesProgramPackage))
+            if (propertiesProgram?.versionName != null) propertyRow("Version", textValue(propertiesProgram.versionName.orEmpty()))
+            propertiesProgram?.category?.takeIf(String::isNotBlank)?.let { propertyRow("Category", textValue(it)) }
+            if (AppsUri.isAppUri(currentEntry.uri)) {
+                val extractable = if (propertiesProgram?.canExtract == true) "Yes (can be copied / moved / archived)" else "No (restricted platform access)"
+                propertyRow("Extractable", textValue(extractable))
+                if (propertiesProgram?.sourceDir?.isNotEmpty() == true) propertyRow("APK Path", textValue(propertiesProgram.sourceDir))
+            }
+            layout.addView(Button(context).apply {
+                text = "System app info"
+                isAllCaps = false
+                setOnClickListener {
+                    if (isProgramInstalled(propertiesProgramPackage)) showSystemProgramInfo(propertiesProgramPackage)
+                    else offerProgramInstall(propertiesProgramPackage)
+                }
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            })
+            layout.addView(Button(context).apply {
+                text = "Uninstall program"
+                isAllCaps = false
+                setOnClickListener { uninstallApp(propertiesProgramPackage) }
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(8)
+            })
         } else if (isSingle && AppsUri.isCategoryUri(currentEntry.uri)) {
             val cat = AppsUri.getCategoryName(currentEntry.uri) ?: currentEntry.metadata.name
             propertyRow("Category", textValue(cat))
+        }
+        val canEditFromProperties = isFile && !inArchive && !isPackagedFormat && !isArchive && currentEntry.metadata.canRead
+        if (canEditFromProperties) {
+            layout.addView(Button(context).apply {
+                text = "Edit with…"
+                isAllCaps = false
+                setOnClickListener { editEntryWithDefault(currentEntry) }
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+                bottomMargin = dp(8)
+            })
         }
 
         // If shortcut, show merged Link Information fields (editable when not inside a read-only archive)
@@ -12824,6 +13114,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         dialog.setOnDismissListener {
             isCancelled.set(true)
             activePropertiesIconRefresh = null
+            if (embeddedActionOverlay && !isFinishing) finish()
         }
 
         if ((isDirectory || !isSingle) && !isShortcut) {
@@ -13036,11 +13327,20 @@ open class MainActivity : Activity(), DebugDumpObserver {
         val inArchive = ArchiveUri.isArchiveUri(entry.uri)
         val isApp = AppsUri.isAppUri(entry.uri)
         val isCategory = AppsUri.isCategoryUri(entry.uri)
+        val programUri = when {
+            isApp -> entry.uri
+            isShortcut -> shortcut?.targetUri?.let { runCatching { Uri.parse(it) }.getOrNull() }
+                ?.takeIf { AppsUri.isAppUri(it) }
+            else -> null
+        }
+        val programPackageName = programUri?.let { AppsUri.getPackageName(it) }
         val infiniMediaInstalled = CompanionViewerDefaults.installedMediaComponent(this) != null
         val isFile = !entry.metadata.isDirectory && !isApp && !isCategory && !isShortcut
         val canShowSourceAsText = isFile && entry.metadata.canRead &&
             CompanionViewerDefaults.hasTextBackupFor(entry.metadata.name, entry.metadata.mimeType) &&
             CompanionViewerDefaults.installedScribeComponent(this) != null
+        val canOpenLinkFileInScribe = isShortcut && !entry.metadata.isSymbolicLink &&
+            entry.metadata.canRead && CompanionViewerDefaults.installedScribeComponent(this) != null
 
         val detectedMagic=archiveInfo.magicMime?.let {com.infinifolder.storage.FileMagicResult(it,"Detected content",archiveInfo.browsable)}
         val isArchive=archiveInfo.browsable
@@ -13116,6 +13416,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                         setOf(MediaType.AUDIO, MediaType.VIDEO, MediaType.IMAGE)
                 }
                 val list = mutableListOf("Open")
+                if (infiniMediaInstalled) list.add("Queue in InfiniMedia")
                 if (mediaCount > 1) list.add("Queue all media in InfiniMedia ($mediaCount)")
                 list.add("Open with…")
                 list
@@ -13143,6 +13444,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         val openGroup = baseOpenGroup +
             (if (canPlayContainerInMedia) listOf("Queue all media in InfiniMedia") else emptyList()) +
             (if (canShowSourceAsText) listOf("Show as text") else emptyList()) +
+            (if (canOpenLinkFileInScribe) listOf("Open link file in InfiniScribe") else emptyList()) +
             (if (!entry.metadata.isDirectory && !isApp && !isCategory && entry.metadata.canRead) listOf("Open in hex viewer") else emptyList()) +
             (if (canShowDeleted) listOf("Show deleted files") else emptyList())
         val canCopyContents = !entry.metadata.isDirectory && !isApp && !isCategory &&
@@ -13160,9 +13462,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 }
             }
             isCategory -> listOf("Select", "Copy", "Copy to…", "Link to…")
-            isShortcut -> if (entry.metadata.isSymbolicLink)
+            isShortcut -> (if (entry.metadata.isSymbolicLink)
                 listOf("Select", "Copy", "Copy to…", "Link to…", "Rename", "Delete")
-                else listOf("Select", "Copy", "Create archive", "Copy to…", "Move to…", "Link to…", "Rename", "Delete")
+                else listOf("Select", "Copy", "Create archive", "Copy to…", "Move to…", "Link to…", "Rename", "Delete")) +
+                    if (programPackageName != null) listOf("Uninstall") else emptyList()
             else -> {
                 val list = mutableListOf("Select", "Copy")
                 if (canCopyContents) list.add("Copy contents")
@@ -13202,7 +13505,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             }
         }
         if (linkedConnection != null) allowedFileOps.add("Edit connection…")
-        val propertiesGroup = listOf("Properties")
+        val propertiesGroup = if (programPackageName != null) listOf("Program info", "Properties") else listOf("Properties")
 
         val initialSubtitle = when {
             entry.metadata.recoveryNote != null -> entry.metadata.recoveryNote
@@ -13246,6 +13549,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 if (isContainerPinned(it)) "Unpin" else "Pin to top"
             }), allowedFileOps, propertiesGroup)
         ) { action ->
+            if (action == "Queue in InfiniMedia") {
+                launchMediaEntriesInInfiniMedia(listOf(entry), entry.metadata.name)
+                return@showGroupedMenuDialog
+            }
             if (action.startsWith("Queue all media in InfiniMedia (")) {
                 queueAllMediaInFolder(current ?: entry.uri)
                 return@showGroupedMenuDialog
@@ -13281,17 +13588,12 @@ open class MainActivity : Activity(), DebugDumpObserver {
                         if (pkg != null) launchApp(pkg)
                     }
                 }
-                "Uninstall" -> {
-                    val pkg = AppsUri.getPackageName(entry.uri)
-                    if (pkg != null) {
-                        dialogBuilder()
-                            .setTitle("Uninstall ${entry.metadata.name.removeSuffix(".apk")}?")
-                            .setMessage("This will request Android to uninstall this application.")
-                            .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Uninstall") { _, _ -> uninstallApp(pkg) }
-                            .show()
-                    }
+                "Uninstall" -> programPackageName?.let(::uninstallApp)
+                "Program info" -> programPackageName?.let { packageName ->
+                    if (isProgramInstalled(packageName)) showSystemProgramInfo(packageName)
+                    else offerProgramInstall(packageName)
                 }
+                "Properties" -> showPropertiesDialog(entry)
                 "Open link", "Open target URI", "Open target folder", "Open target file" -> openShortcut(entry)
                 "Open target with…" -> openShortcutWithExternalApp(entry)
                 "Show deleted files" -> navigate(ArchiveUri.deletedFiles(entry.uri), displayName = "Deleted files — ${entry.metadata.name}")
@@ -13310,6 +13612,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     else navigate(ArchiveUri.toArchiveUri(entry.uri), displayName = entry.metadata.name)
                 "Queue all media in InfiniMedia" -> playContainerMediaInMedia(entry, inArchive)
                 "Show as text" -> openEntryAsTextInInfiniScribe(entry)
+                "Open link file in InfiniScribe" -> openEntryAsTextInInfiniScribe(entry)
                 "Open with…" -> open(entry, externalOnly = true, forceExternalChooser = true)
                 "Open in hex viewer" -> openHexEditor(entry)
                 "Open" -> if (entry.metadata.isDirectory) navigate(entry.uri, displayName = entry.metadata.name) else open(entry)
@@ -13341,6 +13644,20 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }
 
 
+    }
+
+    private fun editEntryWithDefault(entry: ResourceEntry) {
+        if (!entry.metadata.canRead) {
+            Toast.makeText(this, "This file cannot be read for editing", Toast.LENGTH_LONG).show()
+            return
+        }
+        try {
+            startViewerActivity(Intent(this, com.infinifolder.viewer.ExternalEditActivity::class.java)
+                .setAction(Intent.ACTION_EDIT)
+                .setData(entry.uri))
+        } catch (error: Exception) {
+            Toast.makeText(this, error.message ?: "No editor can open ${entry.metadata.name}", Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun launchEntryInInfiniMesh(entry: ResourceEntry, mimeType: String) {
@@ -13444,13 +13761,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
         return ext in textExts
     }
 
-    private fun isImageEntry(entry: ResourceEntry, detectedMagic: FileMagicResult?): Boolean {
-        val mime = (detectedMagic?.mimeType ?: entry.metadata.mimeType).lowercase(Locale.ROOT)
-        if (mime.startsWith("image/")) return true
-        val ext = entry.metadata.name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-        val imageExts = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp", "ico", "svg", "tif", "tiff", "avif", "heic")
-        return ext in imageExts
-    }
+    private fun isImageEntry(entry: ResourceEntry, detectedMagic: FileMagicResult?): Boolean =
+        ImageFormats.isImage(entry.metadata.copy(
+            mimeType = detectedMagic?.mimeType ?: entry.metadata.mimeType,
+        ))
 
     private fun copyEntryContentsToClipboard(entry: ResourceEntry, detectedMagic: FileMagicResult?) {
         val isImg = isImageEntry(entry, detectedMagic)
@@ -13485,39 +13799,56 @@ open class MainActivity : Activity(), DebugDumpObserver {
             }
         } else {
             io.execute {
+                var decoded: Bitmap? = null
+                var clipboardFile: File? = null
                 try {
-                    val shareableUri = if (localProvider.owns(entry.uri)) {
-                        val file = localProvider.fileFor(entry.uri)
-                        FileProvider.getUriForFile(this@MainActivity, "${packageName}.files", file)
-                    } else if (entry.uri.scheme == "file" && entry.uri.path != null) {
-                        FileProvider.getUriForFile(this@MainActivity, "${packageName}.files", File(entry.uri.path!!))
-                    } else {
-                        val staged = MediaSourceAdapter.stage(this, entry.uri, entry.metadata.name)
-                        externalCacheLeases.add(staged)
-                        val cacheFile = staged.file
-                        FileProvider.getUriForFile(this@MainActivity, "${packageName}.files", cacheFile)
+                    val mimeHint = detectedMagic?.mimeType ?: entry.metadata.mimeType
+                    val extension = ImageFormats.extension(entry.metadata.name)
+                    decoded = thumbnailDecoder.decodeEditorImage(entry.uri, extension, mimeHint)
+                        ?: throw java.io.IOException("libinfinicanvas could not decode this image")
+                    val clipboardDirectory = File(cacheDir, "clipboard-images")
+                    if (!clipboardDirectory.isDirectory && !clipboardDirectory.mkdirs()) {
+                        throw java.io.IOException("Cannot create clipboard image cache")
                     }
-                    val mime = (detectedMagic?.mimeType ?: entry.metadata.mimeType).takeIf { it.startsWith("image/") }
-                        ?: com.infinifolder.archive.ArchiveMimeTypes.guessMimeType(entry.metadata.name, false).takeIf { it.startsWith("image/") }
-                        ?: "image/png"
-                    runOnUiThread {
-                        val clipboard = getSystemService(ClipboardManager::class.java)
-                        val clip = ClipData(
-                            ClipDescription(entry.metadata.name, arrayOf(mime)),
-                            ClipData.Item(shareableUri)
-                        ).apply {
-                            description.extras = PersistableBundle().apply {
-                                putBoolean("is_image_content", true)
-                            }
+                    val now = System.currentTimeMillis()
+                    clipboardDirectory.listFiles().orEmpty()
+                        .filter { it.isFile && now - it.lastModified() > 7L * 24 * 60 * 60 * 1000 }
+                        .forEach { it.delete() }
+                    clipboardFile = File.createTempFile("image-", ".png", clipboardDirectory)
+                    clipboardFile!!.outputStream().use { output ->
+                        check(decoded!!.compress(Bitmap.CompressFormat.PNG, 100, output)) {
+                            "PNG encoding failed"
                         }
-                        grantUriPermission(packageName, shareableUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                        clipboard?.setPrimaryClip(clip)
+                    }
+                    val shareableUri = FileProvider.getUriForFile(
+                        this@MainActivity, "${packageName}.files", clipboardFile!!,
+                    )
+                    val clip = ClipData(
+                        ClipDescription(entry.metadata.name, arrayOf("image/png")),
+                        ClipData.Item(shareableUri),
+                    ).apply {
+                        description.extras = PersistableBundle().apply {
+                            putBoolean("is_image_content", true)
+                        }
+                    }
+                    grantUriPermission(packageName, shareableUri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    runOnUiThread {
+                        getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
                         Toast.makeText(this@MainActivity, "Copied image to clipboard", Toast.LENGTH_SHORT).show()
+                    }
+                    // Keep the cache file available to applications that paste later.
+                    clipboardFile = null
+                } catch (error: OutOfMemoryError) {
+                    runOnUiThread {
+                        Toast.makeText(this@MainActivity, "Image is too large to copy", Toast.LENGTH_LONG).show()
                     }
                 } catch (e: Exception) {
                     runOnUiThread {
                         Toast.makeText(this@MainActivity, "Failed to copy image: ${e.message}", Toast.LENGTH_SHORT).show()
                     }
+                } finally {
+                    decoded?.let { bitmap -> if (!bitmap.isRecycled) bitmap.recycle() }
+                    clipboardFile?.delete()
                 }
             }
         }
@@ -13787,6 +14118,24 @@ open class MainActivity : Activity(), DebugDumpObserver {
             }
             .show()
     }
+    private fun changeIconForEntry(entry: ResourceEntry) {
+        when {
+            AppsUri.isAppsUri(entry.uri) -> Toast.makeText(
+                this, "Installed application icons are managed by Android.", Toast.LENGTH_SHORT,
+            ).show()
+            ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType) ->
+                promptSelectShortcutIcon(entry.uri)
+            entry.metadata.isDirectory -> promptSelectFolderIcon(entry.uri)
+            else -> {
+                val mimeKey = com.infinifolder.preview.IconRegistry.at(filesDir).candidates(entry.metadata.name).singleOrNull()
+                    ?: CustomIconStore.resolveMimeKey(entry.metadata)
+                if (mimeKey == null) {
+                    Toast.makeText(this, "No icon type is available for this item.", Toast.LENGTH_SHORT).show()
+                } else promptSelectMimeTypeIcon(mimeKey)
+            }
+        }
+    }
+
     private fun launchCustomIconPicker() {
         val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
             type = "image/*"
@@ -13996,6 +14345,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                         renderCurrentContents()
                     }
                     renderTree()
+                    com.infinifolder.overlay.LauncherFileDrags.notifyHomeChanged()
                     Toast.makeText(this, "Folder icon updated", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
@@ -14024,12 +14374,19 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
     private fun shortcutPresentationChanged(uri: Uri, shortcut: ShortcutInfo) {
         shortcutCache.put(uri.toString(), shortcut)
-        thumbnailCache.evictAll()
-        failedThumbnails.evictAll()
+        resourceIconResolver.invalidateLinks(setOf(uri))
+        val iconPrefix = "shortcut-icon:$uri:"
+        thumbnailCache.snapshot().keys.filter { it.startsWith(iconPrefix) }.forEach(thumbnailCache::remove)
+        provider.refForUri(uri)?.let { ref ->
+            val previewPrefix = "${ref.providerId}:${ref.documentId}:"
+            failedThumbnails.snapshot().keys.filter { it.startsWith(previewPrefix) }.forEach(failedThumbnails::remove)
+        }
+        entryArtworkRefreshers[uri]?.invoke()
         refreshCurrentLocation() // Refresh file stamps as well as cached link metadata/artwork.
         activePropertiesIconRefresh?.invoke()
         renderTree()
         renderPinnedContainers()
+        com.infinifolder.overlay.LauncherFileDrags.notifyHomeChanged()
     }
 
     private fun saveShortcutEmbeddedIcon(shortcutUri: Uri, base64: String?) {
@@ -14109,10 +14466,12 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
-                    thumbnailCache.evictAll()
-                    failedThumbnails.evictAll()
+                    val mimeIconPrefix = "mime-icon:$mimeKey:"
+                    thumbnailCache.snapshot().keys.filter { it.startsWith(mimeIconPrefix) }
+                        .forEach(thumbnailCache::remove)
                     activePropertiesIconRefresh?.invoke()
                     renderCurrentContents()
+                    com.infinifolder.overlay.LauncherFileDrags.notifyHomeChanged()
                     Toast.makeText(this, "Icon updated for $mimeKey", Toast.LENGTH_SHORT).show()
                 }
             } catch (e: Exception) {
@@ -15339,7 +15698,12 @@ open class MainActivity : Activity(), DebugDumpObserver {
             return
         }
         val appItems = items.filter { AppsUri.isAppUri(it.uri) }
-        val title = if (appItems.size == items.size) "Uninstall ${items.size} applications?" else "Delete ${items.size} items?"
+        if (appItems.size == items.size) {
+            exitSelectionMode()
+            appItems.forEach { entry -> AppsUri.getPackageName(entry.uri)?.let(::uninstallApp) }
+            return
+        }
+        val title = "Delete ${items.size} items?"
         val hasFolders = items.any { it.metadata.isDirectory && !it.metadata.isSymbolicLink }
         val msg = when {
             appItems.isNotEmpty() && hasFolders -> "This will request Android to uninstall ${appItems.size} application${if (appItems.size == 1) "" else "s"}. Selected folders will be deleted recursively with all their contents. This cannot be undone."
@@ -15684,7 +16048,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 val newName = requestedName
                 if (newName.isEmpty() || newName == currentName) return@setPositiveButton
                 io.execute {
-                    val result = provider.rename(entry.ref, newName)
+                    val result = com.infinifolder.ops.AssociatedIconResources.rename(provider, entry, newName)
                     runOnUiThread {
                         if (result is ProviderResult.Success) {
                             val renamed = result.value
@@ -15719,14 +16083,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             }
         }
         if (AppsUri.isAppUri(entry.uri)) {
-            val pkg = AppsUri.getPackageName(entry.uri)
-            if (pkg != null) {
-                dialogBuilder().setTitle("Uninstall ${entry.metadata.name.removeSuffix(".apk")}?")
-                    .setMessage("This will request Android to uninstall this application.")
-                    .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Uninstall") { _, _ -> uninstallApp(pkg) }
-                    .show()
-            }
+            AppsUri.getPackageName(entry.uri)?.let(::uninstallApp)
             return
         }
         val isDirectory = entry.metadata.isDirectory && !entry.metadata.isSymbolicLink
@@ -15971,7 +16328,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
     private var lastDumpRefresh = 0L
 
     private fun refreshCurrentLocation() {
-        resourceIconResolver.invalidate()
+        // Listing refreshes invalidate only targets/sources whose revisions changed.
+        // Preserve authoritative rendered icons so rebuilt cards never flash a MIME default.
         if (homeMode) when (homePage) {
             "internal_shared" -> showInternalShared(false)
             "application_public" -> showApplicationPublic()
@@ -15990,6 +16348,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
         currentProgressDialog?.takeIf { it.isShowing }?.window
 
     override fun debugDumpState(): String = buildString {
+        append(resourceIconResolver.debugFolderState(displayedEntries))
+        append("\n")
         append("dialogOperation=$activeDialogOpId hidden=$isOperationWindowHidden showing=${currentProgressDialog?.isShowing == true}")
         append("\nstatus=${progressStatusView?.text}\nfileLabel=${progressFileLabel?.text}\nrateEta=${progressRateView?.text}")
         append("\nfileBar=${progressFileBar?.progress} indeterminate=${progressFileBar?.isIndeterminate}")
@@ -16021,7 +16381,6 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     val changed = lastIconRegistryRevision.isNotEmpty() && lastIconRegistryRevision != revision
                     lastIconRegistryRevision = revision
                     if (changed && ::root.isInitialized) {
-                        resourceIconResolver.invalidate(); thumbnailCache.evictAll(); ResourceIconSidecars.clearDirectories()
                         renderCurrentContents(); renderTree(); renderPinnedContainers()
                     }
                 }

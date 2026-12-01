@@ -31,7 +31,6 @@ internal class BookArtworkResolver(context: Context, private val runtime: Storag
     private val memory = object : LruCache<String, Cached>(4 * 1024 * 1024) {
         override fun sizeOf(key: String, value: Cached) = value.bitmap?.allocationByteCount ?: 1
     }
-    fun clear() = memory.evictAll()
 
     fun resolve(entry: ResourceEntry, size: Int): Bitmap? {
         if (entry.metadata.mimeType !in MIME_TYPES) return null

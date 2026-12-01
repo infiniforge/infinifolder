@@ -475,9 +475,15 @@ internal object StorageSearchDialog {
                                 }
                                 true
                             }
+                            val cachedIcon = iconResolver.peekCached(hit.entry, dp(44))
                             val icon = FileIconView.createDefault(
                                 context, hit.entry, hit.entry.metadata, asGrid = false, iconSizeDp = 40,
                             ).apply {
+                                if (cachedIcon != null) {
+                                    tag = cachedIcon
+                                    if (cachedIcon.bitmap != null) setImageBitmap(cachedIcon.bitmap)
+                                    else setImageDrawable(null)
+                                }
                                 contentDescription = resultName
                                 layoutParams = LinearLayout.LayoutParams(dp(44), dp(44)).apply {
                                     marginEnd = dp(10)

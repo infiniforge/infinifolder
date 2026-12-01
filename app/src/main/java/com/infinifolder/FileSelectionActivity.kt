@@ -308,6 +308,13 @@ class FileSelectionActivity : Activity() {
         val directoryNames = data.getStringArrayList(FileSelectionContract.EXTRA_ITEM_DIRECTORY_NAMES).orEmpty()
         val directoryCoverSources = data.getStringArrayList(
             FileSelectionContract.EXTRA_ITEM_DIRECTORY_COVER_URIS).orEmpty()
+        val iconAuthorities = data.getIntArray(FileSelectionContract.EXTRA_ITEM_ICON_AUTHORITIES)
+            ?: data.getInt(FileSelectionContract.EXTRA_RESULT_ICON_AUTHORITY, -1)
+                .takeIf { it >= 0 }?.let { intArrayOf(it) } ?: IntArray(sources.size)
+        val iconReferences = data.getStringArrayList(FileSelectionContract.EXTRA_ITEM_ICON_AUTHORITATIVE_URIS)
+            ?: listOfNotNull(data.getString(FileSelectionContract.EXTRA_RESULT_ICON_AUTHORITATIVE_URI))
+        val iconRevisions = data.getStringArrayList(FileSelectionContract.EXTRA_ITEM_ICON_REVISIONS)
+            ?: listOfNotNull(data.getString(FileSelectionContract.EXTRA_RESULT_ICON_REVISION))
         // The relay is for this session's reads. Persist the backend address itself
         // so clients can ask InfiniSelect for a fresh relay after it expires.
         val sourceReferences = sources.map(Uri::toString)
@@ -449,6 +456,25 @@ class FileSelectionActivity : Activity() {
                 ArrayList(directoryCoverReferences))
             putStringArrayListExtra(FileSelectionContract.EXTRA_ITEM_DIRECTORY_COVER_AUTHORITATIVE_URIS,
                 ArrayList(directoryCoverReferences))
+            putExtra(FileSelectionContract.EXTRA_ITEM_ICON_AUTHORITIES,
+                IntArray(sources.size) { iconAuthorities.getOrElse(it) { 0 }.coerceAtLeast(0) })
+            putStringArrayListExtra(FileSelectionContract.EXTRA_ITEM_ICON_AUTHORITATIVE_URIS,
+                ArrayList(sources.indices.map { iconReferences.getOrNull(it).orEmpty() }))
+            putStringArrayListExtra(FileSelectionContract.EXTRA_ITEM_ICON_REVISIONS,
+                ArrayList(sources.indices.map { iconRevisions.getOrNull(it).orEmpty() }))
+            putExtra(FileSelectionContract.EXTRA_RESULT_ICON_AUTHORITY,
+                data.getInt(FileSelectionContract.EXTRA_RESULT_ICON_AUTHORITY,
+                    iconAuthorities.firstOrNull() ?: 0).coerceAtLeast(0))
+            data.getString(FileSelectionContract.EXTRA_RESULT_ICON_AUTHORITATIVE_URI)?.let {
+                putExtra(FileSelectionContract.EXTRA_RESULT_ICON_AUTHORITATIVE_URI, it)
+            } ?: iconReferences.firstOrNull()?.takeIf(String::isNotBlank)?.let {
+                putExtra(FileSelectionContract.EXTRA_RESULT_ICON_AUTHORITATIVE_URI, it)
+            }
+            data.getString(FileSelectionContract.EXTRA_RESULT_ICON_REVISION)?.let {
+                putExtra(FileSelectionContract.EXTRA_RESULT_ICON_REVISION, it)
+            } ?: iconRevisions.firstOrNull()?.takeIf(String::isNotBlank)?.let {
+                putExtra(FileSelectionContract.EXTRA_RESULT_ICON_REVISION, it)
+            }
             putExtra("displayName", name)
             putExtra("mimeType", mime)
             // Only content links carry Android URI grants. Authoritative backend

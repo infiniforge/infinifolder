@@ -7,7 +7,20 @@ The icon theme chooser starts with InfiniFolder's bundled default icon artwork. 
 ## InfiniFolder Default
 
 The supplied artwork in `libraries/libinfiniui/themes/icon-theme/default theme` is bundled in InfiniFolder as
-**InfiniFolder Default**. Other freedesktop themes are not preloaded into the APK.
+**InfiniFolder Default**. This source is the pinned
+[canonical icon-theme repository](https://github.com/infiniforge/infini-icon-theme),
+included by libinfiniui as a Git submodule. The UI library build packages its
+tracked artwork and metadata directly; InfiniFolder does not keep a separate
+copy. The additional place/category artwork and aliases live in the canonical
+repository's `icon/place-category-artwork/` directory and are composed into the APK theme during this
+same packaging step. Directory aliases use half-opacity art over the folder;
+category icons use the raw SVG. The build writes scaled overlay intermediates to
+`libraries/libinfiniui/ui-android/build/generated/default-icon-theme/generated-overlays/`.
+Matching emulator ROM suffixes use a reduced architecture stamp over their
+binary or disk base. The `corporate/` variants are
+used for directory aliases and `corporate alternates/` for category/release
+aliases. Missing CSV artwork is logged while existing theme fallbacks remain.
+Other freedesktop themes are not preloaded into the APK.
 Its source is a Freeicon SVG/CSV
 bundle; the app-ready archive follows the
 [freedesktop.org icon theme layout](https://specifications.freedesktop.org/icon-theme/latest/),
@@ -35,13 +48,18 @@ remains available locally across restarts; no remote theme retrieval is needed.
 Cancelled requests and requests finishing after a theme/registry change do not
 publish their fallback/old artwork into the current listing cache.
 
-For this theme, a filename-specific icon is used when its source extension/MIME
-association agrees with the resolved MIME. Longest extension matches win. Intentional
-user mappings to another MIME and custom logical icon names keep their priority.
-The source associations describe artwork only; they do not replace the editable
-MIME registry or alter thumbnail/image-mode settings. Scheme-specific logical
-names are tried before the existing shared scheme fallbacks, so FTP, SFTP, SMB,
-magnet and other supplied schemes can retain their own artwork.
+Explicit rows in `file-icon-overrides.csv` are visual assignments: the longest
+matching filename extension selects its icon directly, even when the existing MIME
+identity is broad. MIME rows apply to their already-resolved MIME. When a matching
+MIME assignment has a stamp and the extension assignment has only a plain base,
+the stamped MIME icon wins. These assignments also feed the local fallback renderer,
+so a plain generated base is not shown while theme artwork loads. Other metadata-
+derived extension aliases keep their existing resolved-MIME checks. This selects
+artwork only; it does not add or change type detection, MIME identity, or thumbnail
+behavior.
+Scheme-specific logical names are tried before the existing shared scheme
+fallbacks, so FTP, SFTP, SMB, magnet and other supplied schemes can retain their
+own artwork.
 
 Regenerate only the app-ready package from the project root:
 
@@ -68,6 +86,12 @@ assignments directly into the canonical source directory. `build_freeicon_pack.p
 exports the current source for contributor review without copying old exports
 back over edited artwork.
 
+Rendered directory theme icons are cached per target and target revision, even
+when their authority source has the same directory MIME type. A plain folder
+cannot replace Home, Music, Downloads, or another folder's stamped artwork in
+the shared bitmap cache. Explicit covers from the same artwork source can still
+share their rendered pixels.
+
 Unspecified folders use `base-fallback-folder.svg`, without the FOLDER badge or
 nested folder marker. Known special directories retain their variants. Mounted
 archive roots use their backing file's MIME/extension theme icon, including ZIP,
@@ -83,3 +107,20 @@ restart persistence on this revision remain unverified.
 Additional icon themes remain importable at runtime. Their source licenses and
 provenance are kept in the repository, but optional theme archives are no longer
 packaged in InfiniFolder.
+
+Folder diagnostics in debug captures include the selected and active theme IDs,
+bundle revision, folder candidate names and selected alias, canonical artwork
+path, file size, memory/disk/decode result, and SVG rendering errors. The UI state
+snapshot retains the latest 128 lookup decisions plus up to 64 displayed directory
+cache records. Snapshot collection uses memory only and does not trigger artwork
+discovery or clear icon caches.
+
+ZIP extraction reads Unix symlink modes from the ZIP central directory. Compact
+bundled aliases must resolve to the source SVG, rather than writing the alias
+path text as an SVG file. The bundled install format is versioned separately
+from artwork content so upgrading automatically re-extracts older broken installs.
+
+Listing refreshes rebuild card artwork callbacks even when entries are unchanged:
+each load advances the request generation, so retaining old callbacks would leave
+the initial fallback visible. Scroll position and authoritative bitmap caches are
+preserved while the new callbacks bind to the current generation.

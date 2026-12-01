@@ -23,7 +23,7 @@ internal class AudioArtworkResolver(
 ) {
     private val app=context.applicationContext
     private val disk by lazy {DiskCache.get(app)}
-    data class Artwork(val bitmap:Bitmap,val source:String)
+    data class Artwork(val bitmap:Bitmap,val source:String,val sourceUri:Uri,val sourceRevision:String)
     data class Result(val artwork:Artwork?=null,val pending:Boolean=false)
     private data class Cached(val bitmap:Bitmap?,val expires:Long)
     private data class Folder(val uri:Uri,val candidates:List<ResourceEntry>,val observedAt:Long,val expires:Long,val pending:Boolean=false)
@@ -32,17 +32,16 @@ internal class AudioArtworkResolver(
     private val folders=LruCache<String,Folder>(256)
     private val pendingEmbedded=java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    fun clear() {embedded.evictAll();covers.evictAll();folders.evictAll()}
-
     fun resolve(entry:ResourceEntry,size:Int):Result {
         val embeddedResult=embedded(entry,size)
-        embeddedResult.bitmap?.let {return Result(Artwork(it,"audio-embedded-art"),embeddedResult.pending)}
+        embeddedResult.bitmap?.let {return Result(Artwork(it,"audio-embedded-art",entry.uri,"${entry.uri}:${entry.metadata.sizeBytes}:${entry.metadata.modifiedAtMillis}"),embeddedResult.pending)}
         if(Thread.currentThread().isInterrupted)return Result()
         val folder=folder(entry) ?: return Result(pending=embeddedResult.pending)
         for(candidate in folder.candidates) {
             if(Thread.currentThread().isInterrupted)return Result(pending=folder.pending || embeddedResult.pending)
+            val coverRevision = ResourceIconSidecars.coverGraphicRevision(candidate.uri)
             val key="${candidate.ref}:${candidate.uri}:${candidate.metadata.sizeBytes}:" +
-                "${candidate.metadata.modifiedAtMillis ?: folder.observedAt}:$size"
+                "${candidate.metadata.modifiedAtMillis ?: folder.observedAt}:$coverRevision:$size"
             val saved=covers.get(key)?.takeIf {System.currentTimeMillis()<it.expires}
             val bitmap=if(saved!=null)saved.bitmap else {
                 val decoded=IconWork.bounded(1500,lane="audio-cover:${candidate.ref.providerId}") {
@@ -52,7 +51,7 @@ internal class AudioArtworkResolver(
                 covers.put(key,Cached(decoded,System.currentTimeMillis()+if(decoded==null)30000 else 300000))
                 decoded
             }
-            if(bitmap!=null)return Result(Artwork(bitmap,"audio-directory-cover"),folder.pending || embeddedResult.pending)
+            if(bitmap!=null)return Result(Artwork(bitmap,"audio-directory-cover",candidate.uri,"${candidate.uri}:${candidate.metadata.sizeBytes}:${candidate.metadata.modifiedAtMillis}"),folder.pending || embeddedResult.pending)
         }
         return Result(pending=folder.pending || embeddedResult.pending)
     }
@@ -80,6 +79,8 @@ internal class AudioArtworkResolver(
         }
         return EmbeddedResult(null,false)
     }
+
+    fun renderEmbedded(entry:ResourceEntry,size:Int):Bitmap? = loadEmbedded(entry,size)
 
     private fun loadEmbedded(entry:ResourceEntry,size:Int):Bitmap? {
         val key="${entry.ref}:${entry.uri}:${entry.metadata.name}:${entry.metadata.sizeBytes}:${entry.metadata.modifiedAtMillis}:$size"
@@ -148,12 +149,12 @@ internal class AudioArtworkResolver(
         val parent=knownUri?.let(runtime.provider::refForUri) ?: IconWork.bounded(500,lane="audio-parent:${entry.ref.providerId}") {
             (runtime.provider.parent(entry.ref) as? ProviderResult.Success)?.value
         } ?: return null
-        val key=parent.toString()
-        val now=System.currentTimeMillis()
-        val saved=folders.get(key)
-        val uri=knownUri ?: saved?.uri ?: IconWork.bounded(500,lane="audio-parent:${entry.ref.providerId}") {
+        val uri=knownUri ?: IconWork.bounded(500,lane="audio-parent:${entry.ref.providerId}") {
             (runtime.provider.stat(parent) as? ProviderResult.Success)?.value?.uri
         } ?: return null
+        val key="${parent}:${ResourceIconSidecars.directoryRevision(uri)}"
+        val now=System.currentTimeMillis()
+        val saved=folders.get(key)
         var observed=ResourceIconSidecars.directory(uri)
         if(saved!=null && now<saved.expires && (observed==null || observed.observedAt==saved.observedAt))return saved
         if(observed==null || !observed.complete || now-observed.observedAt>30000) {
@@ -168,7 +169,7 @@ internal class AudioArtworkResolver(
             (runtime.provider.fileSystemInfo(parent) as? ProviderResult.Success)?.value?.caseSensitive
         } ?: (parent.providerId!="smb")
         val candidates=DirectoryIconResolver.candidates(observation.candidates,caseSensitive)
-            .filter {DirectoryIconResolver.priority(it.metadata.name)==0}
+            .filter { !DirectoryIconResolver.isExplicitIconFileName(it.metadata.name) }
         // Async directories can publish more candidates later. Display any valid cover
         // already available, but don't store a partial listing as a final result.
         return Folder(uri,candidates,observation.observedAt,now+30000,!observation.complete)
@@ -188,8 +189,9 @@ internal class AudioArtworkResolver(
         fun coverRevision(entry:ResourceEntry):String {
             val parent=ResourceIconSidecars.parent(entry) ?: return ""
             val folder=ResourceIconSidecars.directory(parent) ?: return parent.toString()
-            return "$parent:"+folder.candidates.filter {DirectoryIconResolver.priority(it.metadata.name)==0}.joinToString {
-                "${it.uri}:${it.metadata.sizeBytes}:${it.metadata.modifiedAtMillis ?: folder.observedAt}"
+            return "$parent:"+folder.candidates.filter { !DirectoryIconResolver.isExplicitIconFileName(it.metadata.name) }.joinToString {
+                "${it.uri}:${it.metadata.sizeBytes}:${it.metadata.modifiedAtMillis ?: folder.observedAt}:" +
+                    ResourceIconSidecars.coverGraphicRevision(it.uri)
             }
         }
     }

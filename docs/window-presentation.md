@@ -45,6 +45,27 @@ through 8 dp. A width or opacity of zero hides the border. `sortBy` accepts
 for size, newest first for modified time, and most recently used first for last
 use. Directories remain grouped before files.
 
-`layout`, `visibleIcons`, `dockHeightDp`, and `animateMoves` continue to control
-horizontal directory strips such as the InfiniLaunch dock. Folder ignores a
+`layout`, `visibleIcons`, `slotWidthDp`, `dockHeightDp`, and `animateMoves`
+control horizontal directory strips such as the InfiniLaunch dock. Folder ignores a
 malformed or unsupported `.folder.xml` and uses the app defaults.
+
+## Directory artwork
+
+Set `directoryIcons="category"` in a directory's `.folder.xml` to show its child
+directories using raw category images from the selected icon theme:
+
+```xml
+<folder version="1" directoryIcons="category"/>
+```
+
+`directoryIcons="folder"` (also the default when omitted) uses normal folder
+artwork. The setting applies to child directories in full, floating, and embedded
+browsers. It does not recursively change subdirectories' own settings. Missing
+category artwork falls back to normal folder icons. Explicit custom icons and
+covers retain their usual priority. Refresh after editing the metadata.
+
+InfiniLaunch's Programs root defaults to category artwork. Folder adds the setting
+to existing Programs metadata only if it is absent, preserving explicit `folder`
+choices and the other attributes. Old stock generated category `.icon.png` files
+are removed only when their bytes exactly match the generated default; custom
+artwork is preserved.

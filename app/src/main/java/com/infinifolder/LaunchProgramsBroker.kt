@@ -10,6 +10,9 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.FileObserver
+import android.os.Handler
+import android.os.Looper
 import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Xml
@@ -48,7 +51,6 @@ import java.nio.file.StandardCopyOption.REPLACE_EXISTING
 import java.nio.file.StandardOpenOption.CREATE_NEW
 import java.nio.file.StandardOpenOption.WRITE
 import java.nio.file.attribute.BasicFileAttributes
-import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.math.roundToInt
@@ -62,6 +64,12 @@ internal class LaunchProgramsBroker(private val app: Context) {
     private val workspaceLock = Any()
     private val desktopMigrationLock = Any()
     private val dockLock = Any()
+    private val desktopObserverHandler = Handler(Looper.getMainLooper())
+    private var desktopObserver: FileObserver? = null
+    private var observedDesktopDirectory: Path? = null
+    private val refreshObservedDesktop = Runnable {
+        com.infinifolder.overlay.LauncherFileDrags.notifyHomeChanged()
+    }
 
     private data class InstalledApp(val packageName: String, val label: String, val category: String, val installedAt: Long)
     private data class Notice(val id: String, val packages: List<String>)
@@ -84,7 +92,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
     }
 
     fun call(args: Bundle): Bundle {
-        require(args.getInt("version") == VERSION) { "Unsupported Programs protocol" }
+        require(args.getInt("version") == PROTOCOL_VERSION) { "Unsupported Programs protocol" }
         return try {
             val result = when (args.getString("operation")) {
                 "directory" -> directory(args.getString("category"))
@@ -107,11 +115,18 @@ internal class LaunchProgramsBroker(private val app: Context) {
                         desktopDirectory(requireNotNull(args.getString("name"))).resolve(DESKTOP_CONFIG))
                 }
                 "open-desktop-entry" -> openDesktopEntry(args)
+                "change-icon" -> changeIcon(args)
                 "register-drag-host" -> {
                     val lifetime = requireNotNull(args.getBinder("lifetime"))
                     val callback = args.getBinder("callback")
                     if (callback != null) LauncherFileDrags.attach(lifetime, callback)
-                    else LauncherFileDrags.detach(lifetime)
+                    else {
+                        LauncherFileDrags.detach(lifetime)
+                        if (!LauncherFileDrags.attached) stopObservingDesktop()
+                    }
+                    if (callback != null) {
+                        runCatching { watchDesktopDirectory(activeDesktop(desktopRoot())) }
+                    }
                     Bundle()
                 }
                 "route-drop" -> synchronized(dockLock) { routeDrop(args) }
@@ -126,6 +141,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
                     synchronized(workspaceLock) { dropDesktopEntry(args) }
                 }
                 "remove-desktop-entry" -> synchronized(workspaceLock) { removeDesktopEntry(args) }
+                "create-desktop-link" -> synchronized(workspaceLock) { createDesktopLink(args) }
                 "create-desktop-folder" -> synchronized(workspaceLock) {
                     val directory = desktopDirectory(requireNotNull(args.getString("name")))
                     val folder = requireNotNull(args.getString("folder"))
@@ -144,11 +160,13 @@ internal class LaunchProgramsBroker(private val app: Context) {
                     pinShortcut(args, directory).apply { putString("workspace", directory.fileName.toString()) }
                 }
                 "remove-desktop-pin" -> synchronized(workspaceLock) {
-                    removePin(requireNotNull(args.getString("pin")),
+                    removePin(requireNotNull(args.getString("entry")), requireNotNull(args.getString("targetUri")),
                         desktopDirectory(requireNotNull(args.getString("name"))))
                 }
                 "pin-shortcut" -> synchronized(dockLock) { pinShortcut(args) }
-                "remove-pin" -> synchronized(dockLock) { removePin(requireNotNull(args.getString("pin"))) }
+                "remove-pin" -> synchronized(dockLock) {
+                    removePin(requireNotNull(args.getString("entry")), requireNotNull(args.getString("targetUri")))
+                }
                 "save-workspace" -> synchronized(workspaceLock) {
                     saveWorkspace(args.getString("expected"), requireNotNull(args.getString("layout")))
                 }
@@ -156,11 +174,11 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 "acknowledge" -> synchronized(checkpointLock) { acknowledge(requireNotNull(args.getString("noticeId"))) }
                 else -> throw IllegalArgumentException("Unknown Programs operation")
             }
-            result.apply { putInt("version", VERSION) }
+            result.apply { putInt("version", PROTOCOL_VERSION) }
         } catch (error: Exception) {
             DiagnosticLog.record("launch.programs.failed", args.getString("operation").orEmpty(), error)
             Bundle().apply {
-                putInt("version", VERSION)
+                putInt("version", PROTOCOL_VERSION)
                 putString(
                     "error",
                     if (error is IOException) "InfiniFolder could not read or write the Programs tree. Check storage access and retry."
@@ -183,6 +201,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
     private fun directory(category: String?): Bundle {
         val root = programsRoot()
         ensureProgramsSort(root)
+        ensureCategoryIcons(root, emptyList())
         val focus = category?.takeIf(String::isNotEmpty)?.let { existingCategory(root, it) }
         return Bundle().apply {
             putString("uri", local.uriFor((focus ?: root).toFile()).toString())
@@ -193,11 +212,19 @@ internal class LaunchProgramsBroker(private val app: Context) {
     private fun ensureProgramsSort(directory: Path) {
         val config = directory.resolve(".folder.xml")
         if (Files.notExists(config, NOFOLLOW_LINKS)) {
-            val default = """<folder version="1" sortBy="name" sortDescending="false"/>"""
+            val default = """<folder version="1" sortBy="name" sortDescending="false" directoryIcons="category"/>"""
             try {
                 Files.write(config, default.toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
             } catch (_: java.nio.file.FileAlreadyExistsException) {
                 // Keep a concurrently created file.
+            }
+        } else if (Files.isRegularFile(config, NOFOLLOW_LINKS)) {
+            val existing = readBounded(config, MAX_DOCK_LAYOUT_BYTES) ?: return
+            val attributes = runCatching { parseDockAttributes(existing) }.getOrNull() ?: return
+            if (!attributes.containsKey("directoryIcons")) {
+                attributes["directoryIcons"] = "category"
+                replaceSharedFile(config, existing, serializeDockAttributes(attributes).toByteArray(Charsets.UTF_8),
+                    MAX_DOCK_LAYOUT_BYTES, "Programs directory presentation")
             }
         }
     }
@@ -240,22 +267,20 @@ internal class LaunchProgramsBroker(private val app: Context) {
         }
         if (created) seedDock(directory)
         normalizeDockEntries(directory)
-        normalizeDockIconCapacity(config)
+        normalizeDockSlotWidth(config)
         val raw = readSharedFile(config, MAX_DOCK_LAYOUT_BYTES, "dock presentation")
             ?: DEFAULT_DOCK_LAYOUT
         return dockBundle(directory, raw)
     }
 
-    private fun normalizeDockIconCapacity(config: Path) {
+    private fun normalizeDockSlotWidth(config: Path) {
         if (!Files.isRegularFile(config, NOFOLLOW_LINKS)) return
         runCatching {
             val current = readBounded(config, MAX_DOCK_LAYOUT_BYTES) ?: return@runCatching
             val attributes = parseDockAttributes(current)
             var changed = false
-            if (attributes["visibleIcons"] != null && attributes["visibleIcons"] != "auto") {
-                attributes["visibleIcons"] = "auto"
-                changed = true
-            }
+            if (attributes.remove("visibleIcons") != null) changed = true
+            if (attributes.putIfAbsent("slotWidthDp", DEFAULT_DOCK_SLOT_WIDTH_DP.toString()) == null) changed = true
             if (attributes.putIfAbsent("borderColor", "#FFBAD8E4") == null) changed = true
             if (attributes.putIfAbsent("borderAlpha", "0.50") == null) changed = true
             if (attributes.putIfAbsent("borderWidthDp", "1") == null) changed = true
@@ -270,8 +295,9 @@ internal class LaunchProgramsBroker(private val app: Context) {
     private fun dockBundle(directory: Path, raw: String): Bundle {
         val attributes = runCatching { parseDockAttributes(raw) }.getOrDefault(linkedMapOf())
         val height = attributes["dockHeightDp"]?.toIntOrNull()?.takeIf { it in 56..200 } ?: 100
-        val visibleIcons = attributes["visibleIcons"]?.toIntOrNull()?.takeIf { it in 1..64 }
-            ?: calculateDockIconCount(height)
+        val slotWidthDp = attributes["slotWidthDp"]?.toIntOrNull()?.takeIf { it in MIN_DOCK_SLOT_DP..MAX_DOCK_SLOT_DP }
+            ?: DEFAULT_DOCK_SLOT_WIDTH_DP
+        val visibleIcons = calculateDockIconCount(slotWidthDp)
         val alpha = attributes["backgroundAlpha"]?.toDoubleOrNull()?.takeIf { it in 0.0..1.0 }
             ?.let { (it * 100.0).roundToInt() } ?: 30
         val color = attributes["backgroundColor"]?.takeIf(::isSupportedDockColor)
@@ -284,6 +310,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
             putString("uri", local.uriFor(directory.toFile()).toString())
             putString("configXml", raw)
             putInt("heightDp", height)
+            putInt("slotWidthDp", slotWidthDp)
             putInt("visibleIcons", visibleIcons)
             putInt("backgroundAlpha", alpha)
             putString("backgroundColor", color)
@@ -303,8 +330,10 @@ internal class LaunchProgramsBroker(private val app: Context) {
         check(current == expected) { "Dock settings have changed. Reopen the dock settings and try again." }
         val attributes = parseDockAttributes(expected)
         val height = args.getInt("heightDp")
+        val slotWidthDp = args.getInt("slotWidthDp", attributes["slotWidthDp"]?.toIntOrNull() ?: DEFAULT_DOCK_SLOT_WIDTH_DP)
         val alpha = args.getInt("backgroundAlpha")
         require(height in 56..200) { "Dock height must be between 56 and 200 dp." }
+        require(slotWidthDp in MIN_DOCK_SLOT_DP..MAX_DOCK_SLOT_DP) { "Dock slot width must be between 32 and 192 dp." }
         require(alpha in 0..100) { "Dock background opacity must be between 0 and 100%." }
         val color = args.getString("backgroundColor")
         require(color == null || isSupportedDockColor(color)) { "Choose a supported dock background color." }
@@ -319,9 +348,8 @@ internal class LaunchProgramsBroker(private val app: Context) {
         attributes["version"] = "1"
         attributes["layout"] = "horizontal"
         attributes["dockHeightDp"] = height.toString()
-        // Icon capacity follows the current display width and dock height.
-        // Persist automatic sizing so rotation and window resizing are reflected.
-        attributes["visibleIcons"] = "auto"
+        attributes["slotWidthDp"] = slotWidthDp.toString()
+        attributes.remove("visibleIcons")
         attributes["backgroundAlpha"] = "%.2f".format(java.util.Locale.ROOT, alpha / 100.0)
         if (color == null) attributes.remove("backgroundColor") else attributes["backgroundColor"] = color
         attributes["borderAlpha"] = "%.2f".format(java.util.Locale.ROOT, borderAlpha / 100.0)
@@ -359,6 +387,10 @@ internal class LaunchProgramsBroker(private val app: Context) {
         require(layout == null || layout == "horizontal" || layout == "vertical") { "Dock layout is invalid." }
         attributes["dockHeightDp"]?.toIntOrNull()?.let {
             require(it in 56..200) { "Dock height must be between 56 and 200 dp." }
+        }
+        attributes["slotWidthDp"]?.let { value ->
+            val width = requireNotNull(value.toIntOrNull()) { "Dock slot width must be numeric." }
+            require(width in MIN_DOCK_SLOT_DP..MAX_DOCK_SLOT_DP) { "Dock slot width must be between 32 and 192 dp." }
         }
         attributes["visibleIcons"]?.let { value ->
             if (value != "auto") {
@@ -401,11 +433,10 @@ internal class LaunchProgramsBroker(private val app: Context) {
     private fun String.xmlAttributeEscape(): String = replace("&", "&amp;").replace("\"", "&quot;")
         .replace("<", "&lt;").replace("\n", "&#10;").replace("\r", "&#13;").replace("\t", "&#9;")
 
-    private fun calculateDockIconCount(heightDp: Int): Int {
+    private fun calculateDockIconCount(slotWidthDp: Int): Int {
         val density = app.resources.displayMetrics.density.coerceAtLeast(1f)
         val widthDp = (app.resources.displayMetrics.widthPixels / density).toInt().coerceAtLeast(1)
-        val iconDp = (heightDp - 32).coerceIn(24, 128)
-        return (widthDp / (iconDp + 12)).coerceAtLeast(1)
+        return (widthDp / slotWidthDp).coerceIn(1, 64)
     }
 
     private fun isSupportedDockColor(value: String): Boolean = runCatching {
@@ -494,11 +525,6 @@ internal class LaunchProgramsBroker(private val app: Context) {
 
     private fun orderedDockName(number: Int, originalName: String): String {
         val ordinal = "%02d".format(java.util.Locale.ROOT, number)
-        if (originalName.endsWith(".iflink", ignoreCase = true)) {
-            val pin = Regex("([0-9a-fA-F-]{36})\\.iflink$", RegexOption.IGNORE_CASE)
-                .find(originalName)?.groupValues?.get(1)
-            return if (pin != null) "$ordinal $pin.iflink" else "$ordinal.iflink"
-        }
         val base = originalName.replace(Regex("^\\d{2,}(?:\\s+|(?=\\.))"), "")
             .ifBlank { originalName }
         return "$ordinal $base"
@@ -545,19 +571,44 @@ internal class LaunchProgramsBroker(private val app: Context) {
         add("Files", app.packageName)
     }
 
+    private fun changeIcon(args: Bundle): Bundle {
+        val source = if (args.containsKey("name") || args.containsKey("entry")) {
+            val workspace = requireNotNull(args.getString("name"))
+            val filename = requireNotNull(args.getString("entry"))
+            local.uriFor(desktopChild(desktopDirectory(workspace), filename).toFile())
+        } else {
+            val uri = Uri.parse(requireNotNull(args.getString("uri")))
+            val path = local.fileFor(uri).toPath().normalize()
+            val parent = path.parent?.toRealPath()
+            val dock = dockRoot().toRealPath()
+            val desktop = desktopRoot().toRealPath()
+            require(parent == dock || parent?.parent == desktop) {
+                "Choose an item directly from the InfiniLaunch dock or desktop."
+            }
+            uri
+        }
+        val provider = StorageRuntime.get(app).provider
+        val ref = provider.refForUri(source) ?: error("InfiniFolder cannot resolve this item")
+        val entry = when (val result = provider.stat(ref)) {
+            is ProviderResult.Success -> result.value
+            is ProviderResult.Failure -> throw IOException(result.message, result.cause)
+            is ProviderResult.Unsupported -> error("InfiniFolder cannot read this item")
+        }
+        val intent = Intent(app, MainActivity::class.java)
+            .setAction(MainActivity.ACTION_OVERLAY_CHANGE_ICON)
+            .setData(entry.uri)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        return Bundle().apply { putParcelable("launch", pendingLaunch(intent)) }
+    }
+
     fun openSelection(source: Uri, mime: String): Bundle {
         val edit = mime == EDIT_DIRECTORY
         val target = if (edit) source else resolveOpenTarget(source)
         return Bundle().apply {
-            putInt("version", VERSION)
+            putInt("version", PROTOCOL_VERSION)
             when {
                 !edit && AppsUri.isAppUri(target) -> {
                     putString("package", requireNotNull(AppsUri.getPackageName(target)))
-                }
-                !edit && target.scheme == PIN_SCHEME && target.authority == "shortcut" -> {
-                    requirePinnedShortcut(target)
-                    putString("shortcutPackage", target.pathSegments[0])
-                    putString("shortcutId", target.pathSegments[1])
                 }
                 else -> {
                     val intent = if (edit) {
@@ -580,41 +631,8 @@ internal class LaunchProgramsBroker(private val app: Context) {
         PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    private fun requirePinnedShortcut(target: Uri) {
-        val path = target.pathSegments
-        val pin = target.getQueryParameter("pin")
-        require(target.scheme == PIN_SCHEME && target.authority == "shortcut" && path.size == 2 &&
-            path[0].matches(Regex("[A-Za-z0-9_.]{1,255}")) && path[1].length in 1..512 &&
-            pin != null && runCatching { UUID.fromString(pin).toString() == pin }.getOrDefault(false)
-        ) { "Invalid pinned shortcut" }
-
-        val roots = listOf(desktopRoot(), launchRoot().resolve("dock"))
-        var inspected = 0
-        val suffix = " $pin.iflink"
-        for (root in roots) {
-            if (!Files.isDirectory(root, NOFOLLOW_LINKS)) continue
-            Files.walk(root, MAX_TREE_DEPTH).use { paths ->
-                val iterator = paths.iterator()
-                while (iterator.hasNext()) {
-                    val file = iterator.next()
-                    inspected++
-                    check(inspected <= MAX_TREE_ENTRIES) { "Shortcut lookup exceeded its directory limit" }
-                    if (file.fileName.toString().endsWith(suffix, ignoreCase = true) &&
-                        Files.isRegularFile(file, NOFOLLOW_LINKS)
-                    ) {
-                        val shortcut = runCatching {
-                            readBounded(file, FileShortcut.MAX_BYTES)?.let(ShortcutInfo::fromJson)
-                        }.getOrNull()
-                        if (shortcut?.targetUri == target.toString()) return
-                    }
-                }
-            }
-        }
-        error("This Android shortcut is no longer pinned in InfiniLaunch.")
-    }
-
     private fun resolveOpenTarget(source: Uri): Uri {
-        if (AppsUri.isAppUri(source) || source.scheme == PIN_SCHEME) return source
+        if (AppsUri.isAppUri(source)) return source
         val provider = StorageRuntime.get(app).provider
         val ref = provider.refForUri(source) ?: return source
         val entry = (provider.stat(ref) as? ProviderResult.Success)?.value ?: return source
@@ -628,46 +646,71 @@ internal class LaunchProgramsBroker(private val app: Context) {
 
     private fun pinShortcut(args: Bundle, desktop: Path? = null): Bundle {
         val packageName = requireNotNull(args.getString("package"))
-        val shortcutId = requireNotNull(args.getString("shortcutId"))
         val label = requireNotNull(args.getString("label"))
         val icon = args.getString("icon")
-        require(packageName.matches(Regex("[A-Za-z0-9_.]{1,255}")) && shortcutId.length in 1..512 &&
+        require(packageName.matches(Regex("[A-Za-z0-9_.]{1,255}")) &&
             label.length in 1..200 && (icon?.length ?: 0) <= 48 * 1024
-        ) { "Invalid pinned shortcut" }
+        ) { "Invalid app shortcut" }
         val path = desktop ?: run {
             dock()
             ensureDirectory(launchRoot().resolve("dock"))
         }
-        val pin = UUID.randomUUID().toString()
-        val target = Uri.Builder().scheme(PIN_SCHEME).authority("shortcut")
-            .appendPath(packageName).appendPath(shortcutId).appendQueryParameter("pin", pin).build()
-        val shortcut = ShortcutInfo(target.toString(), displayNameOverride = label, iconBase64 = icon)
-        val safeLabel = label.filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim().take(38).ifBlank { "Shortcut" }
-        val name = if (desktop == null) dockAppendName(path, "$safeLabel $pin.iflink") else "$safeLabel $pin.iflink"
+        val targetUri = AppsUri.appUri(packageName, "").toString()
+        val shortcut = ShortcutInfo(targetUri, displayNameOverride = label, iconBase64 = icon)
+        val safeLabel = label.filter { it.isLetterOrDigit() || it == ' ' || it == '-' }.trim().take(38).ifBlank { "App" }
+        val safePackage = packageName.filter { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }
+            .take(72).ifBlank { "app" }
+        val baseName = "$safeLabel ($safePackage).iflink"
+        val name = if (desktop == null) dockAppendName(path, baseName) else uniqueLinkName(path, baseName)
         Files.write(path.resolve(name), shortcut.toJson().toByteArray(Charsets.UTF_8), CREATE_NEW, WRITE)
         if (desktop == null) normalizeDockEntries(path)
-        return Bundle().apply { putString("pin", "$pin/$name") }
+        return Bundle().apply {
+            putString("entry", name)
+            putString("targetUri", targetUri)
+        }
     }
 
-    private fun removePin(reference: String, desktop: Path? = null): Bundle {
-        val (pin, name) = reference.split('/', limit = 2).also { require(it.size == 2) }
-        require(UUID.fromString(pin).toString() == pin && !name.contains('/') && name.endsWith(" $pin.iflink"))
-        val path = if (desktop != null) desktop.resolve(name) else {
-            visibleDockEntries(dockRoot()).firstOrNull { candidate ->
-                runCatching {
-                    val shortcut = readBounded(candidate, FileShortcut.MAX_BYTES)?.let(ShortcutInfo::fromJson)
-                    Uri.parse(shortcut?.targetUri).getQueryParameter("pin") == pin
-                }.getOrDefault(false)
-            }
+    private fun uniqueLinkName(directory: Path, requestedName: String): String {
+        fun occupied(candidate: String): Boolean =
+            Files.exists(directory.resolve(candidate), NOFOLLOW_LINKS) ||
+                Files.newDirectoryStream(directory).use { entries ->
+                    entries.any { it.fileName.toString().equals(candidate, ignoreCase = true) }
+                }
+        if (!occupied(requestedName)) return requestedName
+        val stem = requestedName.removeSuffix(".iflink")
+        var suffix = 2
+        while (true) {
+            val candidate = "$stem ($suffix).iflink"
+            if (!occupied(candidate)) return candidate
+            suffix++
         }
-        if (path != null && Files.isRegularFile(path, NOFOLLOW_LINKS)) {
+    }
+
+    private fun safeLinkFileName(label: String): String {
+        val safeStem = label
+            .replace(Regex("[\\u0000-\\u001F\\u007F/\\\\:*?\"<>|]"), "_")
+            .trim()
+            .trim('.')
+            .take(48)
+            .ifBlank { "Item" }
+        return "$safeStem.iflink"
+    }
+
+    private fun removePin(entryName: String, targetUri: String, desktop: Path? = null): Bundle {
+        require(entryName == Path.of(entryName).fileName.toString() &&
+            entryName.endsWith(".iflink", ignoreCase = true)) { "Invalid pinned link entry" }
+        val expectedTarget = Uri.parse(targetUri)
+        require(AppsUri.isAppUri(expectedTarget)) { "Invalid pinned link target" }
+        val root = desktop ?: dockRoot()
+        val path = root.resolve(entryName).normalize()
+        check(path.parent == root) { "Pinned link entry must be inside its managed directory" }
+        if (Files.isRegularFile(path, NOFOLLOW_LINKS)) {
             val shortcut = runCatching {
                 readBounded(path, FileShortcut.MAX_BYTES)?.let(ShortcutInfo::fromJson)
             }.getOrNull()
-            val uri = shortcut?.targetUri?.let(Uri::parse)
-            if (uri?.scheme == PIN_SCHEME && uri.getQueryParameter("pin") == pin) Files.deleteIfExists(path)
+            if (shortcut?.targetUri == expectedTarget.toString()) Files.deleteIfExists(path)
         }
-        if (desktop == null) normalizeDockEntries(dockRoot())
+        if (desktop == null) normalizeDockEntries(root)
         return Bundle()
     }
 
@@ -791,6 +834,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
         }
         val name = select ?: activeDesktop(root)
         val directory = desktopDirectory(name)
+        if (LauncherFileDrags.attached) runCatching { watchDesktopDirectory(name) }
         val path = directory.resolve(DESKTOP_CONFIG)
         var layout = readSharedFile(path, MAX_LAYOUT_BYTES, "desktop settings")
         if (layout == null && name == DEFAULT_DESKTOP) {
@@ -831,7 +875,6 @@ internal class LaunchProgramsBroker(private val app: Context) {
             val pkg = when {
                 target == null -> null
                 AppsUri.isAppUri(target) -> AppsUri.getPackageName(target)
-                target.scheme == PIN_SCHEME && target.authority == "shortcut" -> target.pathSegments.firstOrNull()
                 else -> null
             }
             Bundle().apply {
@@ -842,7 +885,9 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 putBoolean("isLink", Files.isSymbolicLink(file) || ShortcutInfo.isShortcut(
                     filename, com.infinifolder.mime.MimeRegistry.guess(filename)))
                 putString("package", pkg)
-                if (target?.scheme == PIN_SCHEME) putString("shortcutId", target.pathSegments.getOrNull(1))
+                putBoolean("missingProgram", pkg?.let { packageName ->
+                    runCatching { app.packageManager.getApplicationInfo(packageName, 0) }.isFailure
+                } ?: false)
             }
         }
         if (select != null) {
@@ -853,6 +898,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
         }
         return Bundle().apply {
             putString("name", name)
+            putString("directoryUri", local.uriFor(directory.toFile()).toString())
             putString("layout", layout)
             putStringArrayList("workspaces", ArrayList(names))
             putParcelableArrayList("launchers", ArrayList(launchers))
@@ -872,6 +918,11 @@ internal class LaunchProgramsBroker(private val app: Context) {
             is ProviderResult.Success -> result.value
             is ProviderResult.Failure -> throw IOException(result.message, result.cause)
             is ProviderResult.Unsupported -> error("InfiniFolder cannot read this desktop item")
+        }
+        if (args.getBoolean("searchHigherAuthority")) {
+            com.infinifolder.preview.AuthoritativeIconCache.markForRescan(
+                listOf(entry.uri), com.infinifolder.preview.IconAuthority.EXPLICIT_OVERRIDE,
+            )
         }
         val appearance = iconResolver.resolve(entry, size)
         val original = appearance.bitmap
@@ -896,6 +947,15 @@ internal class LaunchProgramsBroker(private val app: Context) {
         }
     }
 
+    private fun createDesktopLink(args: Bundle): Bundle {
+        val directory = desktopDirectory(requireNotNull(args.getString("name")))
+        val source = Uri.parse(requireNotNull(args.getString("uri")))
+        val target = local.uriFor(directory.toFile())
+        val created = createFileShortcut(source, target) { requireDesktopRoom(directory) }
+        LauncherFileDrags.notifyHomeChanged()
+        return Bundle().apply { putString("entry", created.metadata.name) }
+    }
+
     private fun requireDesktopRoom(directory: Path) {
         val count = Files.newDirectoryStream(directory).use { entries ->
             entries.asSequence().filter(::isDesktopEntry).take(MAX_DESKTOP_ENTRIES).count()
@@ -911,6 +971,50 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 Files.isRegularFile(file, NOFOLLOW_LINKS) || Files.isSymbolicLink(file))
     }
 
+    @Suppress("DEPRECATION") // Keep the watcher compatible with the app's minimum Android version.
+    @Synchronized
+    private fun watchDesktopDirectory(name: String) {
+        val directory = desktopDirectory(name)
+        if (observedDesktopDirectory == directory && desktopObserver != null) return
+        stopObservingDesktop()
+        val selfEvents = FileObserver.DELETE_SELF or FileObserver.MOVE_SELF
+        val events = FileObserver.CREATE or FileObserver.MOVED_TO or FileObserver.DELETE or
+            FileObserver.MOVED_FROM or FileObserver.CLOSE_WRITE or FileObserver.ATTRIB or selfEvents
+        val observer = object : FileObserver(directory.toFile(), events) {
+            override fun onEvent(event: Int, path: String?) {
+                val replaced = event and selfEvents != 0
+                if (!replaced && path != null && !isWatchedDesktopEntry(path)) return
+                desktopObserverHandler.post {
+                    if (desktopObserver !== this) return@post
+                    if (replaced) stopObservingDesktop()
+                    desktopObserverHandler.removeCallbacks(refreshObservedDesktop)
+                    desktopObserverHandler.postDelayed(refreshObservedDesktop, 200L)
+                }
+            }
+        }
+        observedDesktopDirectory = directory
+        desktopObserver = observer
+        try {
+            observer.startWatching()
+        } catch (failure: RuntimeException) {
+            desktopObserver = null
+            observedDesktopDirectory = null
+            throw failure
+        }
+    }
+
+    private fun isWatchedDesktopEntry(name: String): Boolean =
+        name != DESKTOP_CONFIG && name != ".desktop.xml" &&
+            !(name.startsWith(".infinilaunch-") && name.endsWith(".tmp"))
+
+    @Synchronized
+    private fun stopObservingDesktop() {
+        desktopObserver?.stopWatching()
+        desktopObserver = null
+        observedDesktopDirectory = null
+        desktopObserverHandler.removeCallbacks(refreshObservedDesktop)
+    }
+
     private fun openDesktopEntry(args: Bundle): Bundle {
         val directory = desktopDirectory(requireNotNull(args.getString("name")))
         val filename = args.getString("entry")
@@ -922,8 +1026,6 @@ internal class LaunchProgramsBroker(private val app: Context) {
             StorageRuntime.get(app).provider.refForUri(target)?.let { ResourceUsageHistory.record(app, it) }
             return openSelection(source, "")
         }
-        if (target.scheme == PIN_SCHEME && target.authority == "shortcut") return openSelection(source, "")
-
         val provider = StorageRuntime.get(app).provider
         val ref = provider.refForUri(target) ?: return openSelection(source, "")
         val resource = when (val result = provider.stat(ref)) {
@@ -1007,7 +1109,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
         FileSelectionRelayProvider.register(app, entry.uri, entry.metadata.name, mime, entry.metadata.sizeBytes)
 
     private fun activityLaunch(intent: Intent): Bundle = Bundle().apply {
-        putInt("version", VERSION)
+        putInt("version", PROTOCOL_VERSION)
         putParcelable("launch", pendingLaunch(intent))
     }
 
@@ -1113,6 +1215,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
             val separateDirectory = Files.createTempDirectory(destination, "item-")
             Files.move(source, separateDirectory.resolve(source.fileName))
         }
+        LauncherFileDrags.refreshFloating()
         return Bundle()
     }
 
@@ -1176,6 +1279,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 val link = createFileShortcut(source, destination)
                 val linkPath = local.fileFor(link.uri).toPath()
                 insertDockEntry(dockTree, linkPath, target?.dockPosition)
+                LauncherFileDrags.refreshFloating()
                 return Bundle().apply { putBoolean("desktopChanged", true) }
             }
             val moved = moveManagedItem(
@@ -1190,6 +1294,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
             )
             if (moved != null) {
                 local.refForUri(source)?.let { clearDesktopPlacement(local.fileFor(source).toPath(), moved) }
+                LauncherFileDrags.refreshFloating()
                 return Bundle().apply { putBoolean("desktopChanged", true) }
             }
             // An outside drop into the desktop tree adds a link. Other Folder
@@ -1199,6 +1304,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
                     val destinationPath = local.fileFor(destination).toPath()
                     if (destinationPath.parent?.toRealPath() == desktopTree) requireDesktopRoom(destinationPath)
                 }
+                LauncherFileDrags.refreshFloating()
                 return Bundle().apply { putBoolean("desktopChanged", true) }
             }
             return launchDesktopTransfer(DesktopTransferRequests.Request(
@@ -1226,10 +1332,12 @@ internal class LaunchProgramsBroker(private val app: Context) {
         require(layout.toByteArray(Charsets.UTF_8).size <= MAX_LAYOUT_BYTES)
         val column = args.getInt("column", -1)
         val row = args.getInt("row", -1)
+        val columnOffsetHalf = args.getInt("columnOffsetHalf", 0)
+        val rowOffsetHalf = args.getInt("rowOffsetHalf", 0)
         val desktopEntry = args.getString("entry")
         if (desktopEntry != null) {
             desktopChild(directory, desktopEntry)
-            saveDesktopDrop(path, expected, layout, desktopEntry, column, row)
+            saveDesktopDrop(path, expected, layout, desktopEntry, column, row, columnOffsetHalf, rowOffsetHalf)
             return Bundle().apply { putBoolean("desktopChanged", true) }
         }
         val moved = moveManagedItem(source, destination, beforeMove = { requireDesktopRoom(directory) })
@@ -1243,7 +1351,8 @@ internal class LaunchProgramsBroker(private val app: Context) {
         }
         check(target.parentFile?.toPath()?.toRealPath() == directory)
         desktopChild(directory, target.name)
-        saveDesktopDrop(path, expected, layout, target.name, column, row)
+        saveDesktopDrop(path, expected, layout, target.name, column, row, columnOffsetHalf, rowOffsetHalf)
+        LauncherFileDrags.refreshFloating()
         return Bundle().apply { putBoolean("desktopChanged", true) }
     }
 
@@ -1439,13 +1548,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
         }?.let { return it }
 
         beforeCreate()
-        val digest = MessageDigest.getInstance("SHA-256")
-            .digest(shortcut.targetUri.toByteArray(Charsets.UTF_8))
-            .joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
-        val occupiedNames = existingEntries.mapTo(hashSetOf()) { it.metadata.name }
-        var filename = "$digest.iflink"
-        var suffix = 1
-        while (filename in occupiedNames) filename = "$digest-${suffix++}.iflink"
+        val filename = uniqueLinkName(local.fileFor(destination).toPath(), safeLinkFileName(label))
         val created = when (val result = provider.createFile(parent, filename, FileShortcut.MIME)) {
             is ProviderResult.Success -> result.value
             is ProviderResult.Failure -> throw IOException(result.message, result.cause)
@@ -1484,7 +1587,17 @@ internal class LaunchProgramsBroker(private val app: Context) {
         }
     }.getOrNull()
 
-    private fun saveDesktopDrop(path: Path, expected: String?, layout: String, filename: String, column: Int, row: Int) {
+    private fun saveDesktopDrop(
+        path: Path,
+        expected: String?,
+        layout: String,
+        filename: String,
+        column: Int,
+        row: Int,
+        columnOffsetHalf: Int = 0,
+        rowOffsetHalf: Int = 0,
+    ) {
+        require(columnOffsetHalf in 0..1 && rowOffsetHalf in 0..1) { "Invalid half-cell placement." }
         val document = JSONObject(layout)
         val previous = document.getJSONArray("launchers")
         val launchers = JSONArray()
@@ -1492,8 +1605,11 @@ internal class LaunchProgramsBroker(private val app: Context) {
             val entry = previous.getJSONObject(index)
             if (entry.getString("file") != filename) launchers.put(entry)
         }
-        launchers.put(JSONObject().put("file", filename).put("column", column).put("row", row)
-            .put("width", 1).put("height", 1))
+        val placement = JSONObject().put("file", filename).put("column", column).put("row", row)
+            .put("width", 1).put("height", 1)
+        if (columnOffsetHalf != 0) placement.put("columnOffsetHalf", columnOffsetHalf)
+        if (rowOffsetHalf != 0) placement.put("rowOffsetHalf", rowOffsetHalf)
+        launchers.put(placement)
         saveWorkspace(expected, document.put("launchers", launchers).toString(), path)
     }
 
@@ -1511,12 +1627,17 @@ internal class LaunchProgramsBroker(private val app: Context) {
     private fun saveWorkspace(expected: String?, layout: String, path: Path = workspacePath()): Bundle {
         require(layout.toByteArray(Charsets.UTF_8).size <= MAX_LAYOUT_BYTES) { "Workspace layout is too large" }
         val document = JSONObject(layout)
-        require(document.getInt("version") == VERSION) { "Unsupported workspace layout" }
+        require(document.getInt("version") in 1..WORKSPACE_LAYOUT_VERSION) { "Unsupported workspace layout" }
         val grid = document.optJSONObject("grid")
         require(!document.has("grid") || grid != null) { "Invalid workspace grid" }
-        val columns = grid?.getInt("columns") ?: 6
-        val rows = grid?.getInt("rows") ?: 4
-        require(columns in 3..12 && rows in 1..MAX_WORKSPACE_ROWS) { "Unsupported workspace grid size" }
+        fun gridExtent(key: String, fallback: Int): Int {
+            val raw = grid?.optLong(key, fallback.toLong()) ?: fallback.toLong()
+            val fitted = raw.coerceAtLeast(1L).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+            if (grid != null && raw != fitted.toLong()) grid.put(key, fitted)
+            return fitted
+        }
+        val columns = gridExtent("columns", 6)
+        val rows = gridExtent("rows", 4)
         val widgets = document.getJSONArray("widgets")
         require(widgets.length() <= 14) { "Too many workspace items" }
         val seen = mutableSetOf<String>()
@@ -1528,18 +1649,60 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 "Invalid widget binding"
             }
         }
-        fun checkPlacement(widget: JSONObject, minimum: Int) {
-            val x = widget.getInt("column")
-            val y = widget.getInt("row")
-            val xHalf = widget.optInt("columnOffsetHalf", 0)
-            val yHalf = widget.optInt("rowOffsetHalf", 0)
-            val width = widget.getInt("width")
-            val height = widget.getInt("height")
-            require(xHalf in 0..1 && yHalf in 0..1 && x in 0 until columns && y in 0 until rows &&
-                width in minimum..columns && height in minOf(minimum, rows)..rows &&
-                width * 2 <= columns * 2 - (x * 2 + xHalf) &&
-                height * 2 <= rows * 2 - (y * 2 + yHalf)
-            ) { "Widget is outside the workspace grid" }
+        fun checkPlacement(widget: JSONObject) {
+            fun slotOffset(key: String, halfKey: String): Double {
+                if (widget.has(key)) {
+                    val value = widget.optDouble(key, 0.0)
+                    return if (!value.isFinite()) 0.0 else value.coerceIn(0.0, 0.999999)
+                }
+                return widget.optInt(halfKey, 0).coerceIn(0, 1) / 2.0
+            }
+            fun number(key: String): Double {
+                val value = widget.optDouble(key, Double.NaN)
+                if (value.isFinite()) return value
+                return if (key == "column" || key == "row") 0.0 else 1.0
+            }
+            fun resolvePosition(value: Double, extent: Int): Double =
+                if (value < 0.0) extent + value else value
+            fun resolveSize(value: Double): Double = value
+
+            val columnOffset = slotOffset("columnOffsetSlots", "columnOffsetHalf")
+            val rowOffset = slotOffset("rowOffsetSlots", "rowOffsetHalf")
+            val widthOffset = slotOffset("widthOffsetSlots", "widthOffsetHalf")
+            val heightOffset = slotOffset("heightOffsetSlots", "heightOffsetHalf")
+            val column = resolvePosition(number("column") + columnOffset, columns)
+            val row = resolvePosition(number("row") + rowOffset, rows)
+            val width = resolveSize(number("width") + widthOffset)
+            val height = resolveSize(number("height") + heightOffset)
+            fun fitSpan(value: Double, extent: Int): Double = when {
+                value.isNaN() || value <= 0.5 -> 0.5
+                value >= extent -> extent.toDouble()
+                else -> value
+            }
+            fun fitPosition(value: Double, max: Double): Double = when {
+                value.isNaN() || value <= 0.0 -> 0.0
+                value >= max -> max
+                else -> value
+            }
+            val fittedWidth = fitSpan(width, columns)
+            val fittedHeight = fitSpan(height, rows)
+            val fittedColumn = fitPosition(column, (columns - fittedWidth).coerceAtLeast(0.0))
+            val fittedRow = fitPosition(row, (rows - fittedHeight).coerceAtLeast(0.0))
+            listOf("column", "row", "width", "height").forEach { widget.remove("${it}ScreenFraction") }
+            if (fittedColumn != column || fittedRow != row || fittedWidth != width || fittedHeight != height) {
+                fun storeAbsolute(key: String, offsetKey: String, halfKey: String, value: Double) {
+                    val whole = kotlin.math.floor(value).toLong()
+                    val fraction = value - whole
+                    widget.put(key, whole)
+                    if (fraction > 0.0000001) widget.put(offsetKey, fraction) else widget.remove(offsetKey)
+                    widget.remove(halfKey)
+                    widget.remove("${key}ScreenFraction")
+                }
+                storeAbsolute("column", "columnOffsetSlots", "columnOffsetHalf", fittedColumn)
+                storeAbsolute("row", "rowOffsetSlots", "rowOffsetHalf", fittedRow)
+                storeAbsolute("width", "widthOffsetSlots", "widthOffsetHalf", fittedWidth)
+                storeAbsolute("height", "heightOffsetSlots", "heightOffsetHalf", fittedHeight)
+            }
         }
         for (index in 0 until widgets.length()) {
             val widget = widgets.getJSONObject(index)
@@ -1547,7 +1710,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
             if (type == "programs" || type == "clock") require(seen.add(type)) { "Duplicate workspace widget type" }
             when (type) {
                 "programs", "app-widget" -> {
-                    checkPlacement(widget, if (type == "programs") 2 else 1)
+                    checkPlacement(widget)
                     if (type == "app-widget") {
                         require(++hostedCount <= 12) { "Too many application widgets" }
                         checkBinding(widget)
@@ -1555,7 +1718,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 }
                 "clock" -> {
                     if (widget.has("binding")) checkBinding(widget)
-                    if (grid != null || widget.has("column")) checkPlacement(widget, 1)
+                    if (grid != null || widget.has("column")) checkPlacement(widget)
                 }
                 else -> error("Unsupported workspace item type")
             }
@@ -1569,13 +1732,13 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 val entry = launchers.getJSONObject(index)
                 val filename = entry.getString("file")
                 require(filename.isNotEmpty() && filename != "." && filename != ".." &&
-                    '/' !in filename && filenames.add(filename) &&
-                    entry.getInt("width") == 1 && entry.getInt("height") == 1)
-                checkPlacement(entry, 1)
+                    '/' !in filename && filenames.add(filename))
+                checkPlacement(entry)
             }
         }
-        replaceSharedFile(path, expected, layout.toByteArray(Charsets.UTF_8), MAX_LAYOUT_BYTES, "workspace layout")
-        return Bundle()
+        val normalizedLayout = document.toString()
+        replaceSharedFile(path, expected, normalizedLayout.toByteArray(Charsets.UTF_8), MAX_LAYOUT_BYTES, "workspace layout")
+        return Bundle().apply { putString("layout", normalizedLayout) }
     }
 
     private fun existingCategory(root: Path, relative: String): Path? {
@@ -1593,6 +1756,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
         val cutoff = System.currentTimeMillis()
         val launch = launchRoot()
         val root = ensureDirectory(launch.resolve("programs"))
+        ensureProgramsSort(root)
         val checkpointFile = ensureDirectory(launch.resolve("state")).resolve("install-sync.json")
         val previousText = readCheckpoint(checkpointFile)
         val previous = previousText?.let(::parseCheckpoint)
@@ -1638,8 +1802,12 @@ internal class LaunchProgramsBroker(private val app: Context) {
         val pm = app.packageManager
         val packages = if (Build.VERSION.SDK_INT >= 33) pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0))
             else @Suppress("DEPRECATION") pm.getInstalledPackages(0)
-        return packages.associate { pkg ->
+        check(packages.isNotEmpty()) { "Android did not return an installed app inventory" }
+        return packages.mapNotNull { pkg ->
             val info = requireNotNull(pkg.applicationInfo) { "Android returned incomplete package information" }
+            if (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0) {
+                return@mapNotNull null
+            }
             val category = AppCategories.categorize(
                 info.category,
                 info.flags and ApplicationInfo.FLAG_IS_GAME != 0,
@@ -1648,7 +1816,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
             val name = runCatching { info.loadLabel(pm).toString() }.getOrNull()
                 ?.takeUnless(String::isBlank) ?: pkg.packageName
             pkg.packageName to InstalledApp(pkg.packageName, name.take(MAX_LABEL_LENGTH), category, pkg.firstInstallTime)
-        }.also { check(it.isNotEmpty()) { "Android did not return an installed app inventory" } }
+        }.toMap()
     }
 
     private fun scan(root: Path, desktop: Path): Snapshot {
@@ -1698,20 +1866,14 @@ internal class LaunchProgramsBroker(private val app: Context) {
         val categories = direct.toSet() + populated.filter { it.toString().isNotEmpty() }.map(root::resolve)
         for (directory in categories) {
             if (!Files.isDirectory(directory, NOFOLLOW_LINKS) || directory.toRealPath() != directory) continue
-            if (Files.newDirectoryStream(directory).use { entries ->
-                    entries.any { it.fileName.toString().startsWith(".icon.", ignoreCase = true) }
-                }) continue
+            // Older versions stamped generated app-category artwork into .icon.png.
+            // Only remove an exact generated copy; explicit user artwork keeps priority.
             val icon = directory.resolve(".icon.png")
-            val staged = Files.createTempFile(directory, ".category-icon-", ".tmp")
-            try {
-                Files.write(staged, AppCategories.renderCategoryIconPng(directory.fileName.toString()))
-                try {
-                    Files.move(staged, icon)
-                } catch (_: FileAlreadyExistsException) {
-                    // Another writer supplied the icon while it was being rendered.
-                }
-            } finally {
-                Files.deleteIfExists(staged)
+            if (!Files.isRegularFile(icon, NOFOLLOW_LINKS)) continue
+            val generated = AppCategories.renderCategoryIconPng(directory.fileName.toString())
+            if (Files.size(icon) == generated.size.toLong() && Files.readAllBytes(icon).contentEquals(generated)) {
+                Files.delete(icon)
+                ResourceIconSidecars.invalidateResources(setOf(local.uriFor(icon.toFile())))
             }
         }
     }
@@ -1743,10 +1905,25 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 )
                 // The full tree has already been checked for this package. Publish
                 // only this link instead of rereading every existing category link.
-                val key = MessageDigest.getInstance("SHA-256")
-                    .digest(link.targetUri.toByteArray(Charsets.UTF_8))
-                    .joinToString("") { "%02x".format(java.util.Locale.ROOT, it) }
-                val target = directory.resolve("$key.iflink")
+                val safeLabel = safeLinkFileName(item.label.ifBlank { item.packageName })
+                    .removeSuffix(".iflink").take(32)
+                val safePackage = item.packageName.filter { it.isLetterOrDigit() || it == '.' || it == '_' || it == '-' }
+                    .take(96).ifBlank { "app" }
+                val baseName = "$safeLabel ($safePackage)"
+                var filename = "$baseName.iflink"
+                var target = directory.resolve(filename)
+                var suffix = 2
+                var alreadyPresent = false
+                while (Files.exists(target, NOFOLLOW_LINKS)) {
+                    if (Files.isRegularFile(target, NOFOLLOW_LINKS) && appLinkPackage(target) == item.packageName) {
+                        alreadyPresent = true
+                        break
+                    }
+                    filename = "$baseName ($suffix).iflink"
+                    target = directory.resolve(filename)
+                    suffix++
+                }
+                if (alreadyPresent) continue
                 val staged = Files.createTempFile(directory, ".link-", ".tmp")
                 try {
                     Files.write(staged, link.encode().toByteArray(Charsets.UTF_8))
@@ -1815,7 +1992,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
     private fun parseCheckpoint(raw: String): Checkpoint {
         try {
             val json = JSONObject(raw)
-            require(json.getInt("version") == VERSION)
+            require(json.getInt("version") == CHECKPOINT_VERSION)
             val cutoff = json.getLong("cutoff")
             require(cutoff >= 0)
             val pending = json.optJSONObject("pending")?.let { record ->
@@ -1833,7 +2010,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
 
     private fun writeCheckpoint(path: Path, expected: String?, checkpoint: Checkpoint) {
         val content = JSONObject().apply {
-            put("version", VERSION)
+            put("version", CHECKPOINT_VERSION)
             put("cutoff", checkpoint.cutoff)
             checkpoint.pending?.let { pending ->
                 put("pending", JSONObject().put("id", pending.id).put("packages", JSONArray(pending.packages)))
@@ -1869,7 +2046,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
             "rom", "bin", "iso", "cue", "chd", "m3u",
         )
         private const val DEFAULT_DOCK_LAYOUT =
-            """<folder version="1" layout="horizontal" visibleIcons="auto" dockHeightDp="100" backgroundColor="#FF42243D" backgroundAlpha="0.30" borderColor="#FFBAD8E4" borderAlpha="0.50" borderWidthDp="1" animateMoves="true"/>"""
+            """<folder version="1" layout="horizontal" slotWidthDp="72" dockHeightDp="100" backgroundColor="#FF42243D" backgroundAlpha="0.30" borderColor="#FFBAD8E4" borderAlpha="0.50" borderWidthDp="1" animateMoves="true"/>"""
         private val LEGACY_DOCK_LAYOUTS = listOf(
             """<folder version="1" layout="horizontal" visibleIcons="auto" dockHeightDp="100" backgroundAlpha="0.20" animateMoves="true"/>""",
             """<folder version="1" layout="horizontal" visibleIcons="5" dockHeightDp="78" backgroundAlpha="0.20" animateMoves="true"/>""",
@@ -1879,15 +2056,18 @@ internal class LaunchProgramsBroker(private val app: Context) {
             """<folder version="1" layout="horizontal" visibleIcons="5" backgroundAlpha="0.20" animateMoves="true"/>""",
         )
         private const val MAX_DOCK_LAYOUT_BYTES = 4096
-        private const val PIN_SCHEME = "infinilaunch-shortcut"
         private val launchRequest = AtomicInteger()
-        private const val VERSION = 1
+        const val PROTOCOL_VERSION = 2
+        private const val CHECKPOINT_VERSION = 2
         private const val MAX_TREE_ENTRIES = 100_000
         private const val MAX_TREE_DEPTH = 128
         private const val MAX_LABEL_LENGTH = 200
         private const val MAX_CATEGORY_LENGTH = 4096
         private const val MAX_NOTICE_CHARACTERS = 160_000
-        private const val MAX_WORKSPACE_ROWS = 128
+        private const val MIN_DOCK_SLOT_DP = 32
+        private const val MAX_DOCK_SLOT_DP = 192
+        private const val DEFAULT_DOCK_SLOT_WIDTH_DP = 72
+        private const val WORKSPACE_LAYOUT_VERSION = 2
         private const val DEFAULT_DESKTOP = "Home"
         private const val DESKTOP_CONFIG = ".desktop.json"
         private const val MAX_DESKTOP_ENTRIES = 256

@@ -11,7 +11,7 @@
     },
     "libinfinicore": {
       "url": "https://github.com/infiniforge/libinfinicore.git",
-      "commit": "4d5d1b4e24a3c2f08c8459d7c8650d9662ab301b"
+      "commit": "69728e80c747b3b8308af08b12cf321c6f8cf2f8"
     },
     "libinfinimeta": {
       "url": "https://github.com/infiniforge/libinfinimeta.git",
@@ -23,7 +23,7 @@
     },
     "libinfiniselect": {
       "url": "https://github.com/infiniforge/libinfiniselect.git",
-      "commit": "accfe3008bec06987892269ec37a497ce09f0844"
+      "commit": "2e22474d36a3675113f4e43661173f877b137e1c"
     },
     "libinfinisound": {
       "url": "https://github.com/infiniforge/libinfinisound.git",
@@ -31,7 +31,7 @@
     },
     "libinfinistore": {
       "url": "https://github.com/infiniforge/libinfinistore.git",
-      "commit": "8b0bbec7a27720ad0abcbeeb22c09fa9e8dc295f"
+      "commit": "404698b4730eb5eb7c219024628ef76b47b92de9"
     },
     "libinfinistream": {
       "url": "https://github.com/infiniforge/libinfinistream.git",
@@ -39,7 +39,7 @@
     },
     "libinfiniui": {
       "url": "https://github.com/infiniforge/libinfiniui.git",
-      "commit": "41cc50e3e280a277be890734f37b1cbc5dcd5c06"
+      "commit": "247f51fcbb513da681d1f5b998eaf171129ee4b9"
     },
     "libinfinivault": {
       "url": "https://github.com/infiniforge/libinfinivault.git",

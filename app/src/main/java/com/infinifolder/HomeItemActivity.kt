@@ -4,6 +4,7 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.ActivityNotFoundException
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -85,12 +86,8 @@ class HomeItemActivity : Activity(), com.infinifolder.viewer.StartupDispatcher {
                         BrowserLocations.owns(target) -> openFull(target)
                         TermuxCommandLink.owns(target) -> TermuxCommandLink.launch(this, target) { finish() }
                         AppsUri.isAppUri(target) -> {
-                            val launch = AppsUri.getPackageName(target)?.let(packageManager::getLaunchIntentForPackage)
-                            if (launch != null) startActivity(launch)
-                            else AppsUri.getPackageName(target)?.let {
-                                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$it")))
-                            }
-                            finish()
+                            val packageName = AppsUri.getPackageName(target)
+                            if (packageName == null) finish() else openProgramOrOfferInstall(packageName)
                         }
                         HomeItemRouting.opensExternally(target, result != null) -> openExternal(target)
                         result != null && (result.metadata.isDirectory || verifiedContainer) -> {
@@ -114,6 +111,40 @@ class HomeItemActivity : Activity(), com.infinifolder.viewer.StartupDispatcher {
                 }
             }
         }.start()
+    }
+
+    private fun openProgramOrOfferInstall(packageName: String) {
+        val launch = packageManager.getLaunchIntentForPackage(packageName)
+        if (launch != null) {
+            startActivity(launch)
+            finish()
+            return
+        }
+        if (runCatching { packageManager.getApplicationInfo(packageName, 0) }.isSuccess) {
+            runCatching {
+                startActivity(Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", packageName, null)))
+            }.onFailure { error ->
+                Toast.makeText(this, error.message ?: "Cannot open program settings", Toast.LENGTH_LONG).show()
+            }
+            finish()
+            return
+        }
+        val market = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=${Uri.encode(packageName)}"))
+        val web = Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/apps/details?id=${Uri.encode(packageName)}"))
+        android.app.AlertDialog.Builder(this)
+            .setTitle("$packageName is not installed")
+            .setMessage("Would you like to look for it in Google Play or another installed store?")
+            .setNegativeButton(android.R.string.cancel) { _, _ -> finish() }
+            .setPositiveButton("Find app") { _, _ ->
+                val hasStore = runCatching {
+                    packageManager.queryIntentActivities(market, PackageManager.MATCH_DEFAULT_ONLY).isNotEmpty()
+                }.getOrDefault(false)
+                runCatching { startActivity(Intent.createChooser(if (hasStore) market else web, "Find $packageName")) }
+                    .onFailure { error -> Toast.makeText(this, error.message ?: "No store can open this app listing", Toast.LENGTH_LONG).show() }
+                finish()
+            }
+            .setOnCancelListener { finish() }
+            .show()
     }
 
     private fun showStartupRecovery(report: String) {
@@ -195,17 +226,6 @@ class HomeItemActivity : Activity(), com.infinifolder.viewer.StartupDispatcher {
     }
     /** The resolved URL goes straight to its handler without constructing MainActivity. */
     private fun openExternal(uri: Uri) {
-        if (uri.scheme == "infinilaunch-shortcut" && uri.authority == "shortcut") {
-            val launch = Intent().setClassName("com.infinilaunch", "com.infinilaunch.HomeActivity")
-                .setAction("com.infinilaunch.action.OPEN_PINNED_SHORTCUT")
-            launch.data = uri
-            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            startActivity(launch)
-            DiagnosticLog.record("home.dispatch.pinned-shortcut", "scheme=${uri.scheme}")
-            finish()
-            overridePendingTransition(0, 0)
-            return
-        }
         val external = Intent(Intent.ACTION_VIEW, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         try {
             startActivity(Intent(external).addCategory(Intent.CATEGORY_BROWSABLE))

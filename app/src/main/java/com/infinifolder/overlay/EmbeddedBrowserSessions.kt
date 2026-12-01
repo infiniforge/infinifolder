@@ -76,7 +76,7 @@ internal class EmbeddedBrowserSessions(private val app: Context) {
             null
         }
         return Bundle().apply {
-            putInt("version", 1)
+            putInt("version", com.infinifolder.LaunchProgramsBroker.PROTOCOL_VERSION)
             putParcelable("preview", bitmap)
         }
     }

@@ -15,6 +15,7 @@ internal object EmbeddedDirectoryLayout {
     data class Presentation(
         val horizontal: Boolean,
         val visibleIcons: Int?,
+        val slotWidthDp: Int?,
         val backgroundAlpha: Int?,
         val backgroundColor: Int?,
         val dockHeightDp: Int?,
@@ -24,6 +25,7 @@ internal object EmbeddedDirectoryLayout {
         val borderWidthDp: Float?,
         val sortKey: String?,
         val sortDescending: Boolean?,
+        val directoryIcons: String?,
     )
 
     fun read(
@@ -65,6 +67,9 @@ internal object EmbeddedDirectoryLayout {
                     else -> visible.toIntOrNull()?.takeIf { it in 1..64 } ?: return null
                 }
             } else null
+            val slotWidthText = parser.getAttributeValue(null, "slotWidthDp")
+            val slotWidth = slotWidthText?.toIntOrNull()?.takeIf { it in 32..192 }
+            if (slotWidthText != null && slotWidth == null) return null
             val alphaText = parser.getAttributeValue(null, "backgroundAlpha")
             val alpha = alphaText?.toDoubleOrNull()?.takeIf { it in 0.0..1.0 }
             if (alphaText != null && alpha == null) return null
@@ -98,6 +103,8 @@ internal object EmbeddedDirectoryLayout {
                 "false" -> false
                 else -> return null
             }
+            val directoryIcons = parser.getAttributeValue(null, "directoryIcons")
+            if (directoryIcons != null && directoryIcons !in setOf("folder", "category")) return null
             if (parser.nextTag() != XmlPullParser.END_TAG) return null
             var end = parser.next()
             while (end == XmlPullParser.TEXT && parser.isWhitespace) end = parser.next()
@@ -105,6 +112,7 @@ internal object EmbeddedDirectoryLayout {
             Presentation(
                 horizontal,
                 count,
+                slotWidth,
                 alpha?.let { kotlin.math.round(it * 255).toInt() },
                 color,
                 dockHeight,
@@ -114,6 +122,7 @@ internal object EmbeddedDirectoryLayout {
                 borderWidth,
                 sortKey,
                 sortDescending,
+                directoryIcons,
             )
         }.getOrNull()
     }

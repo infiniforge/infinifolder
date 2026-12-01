@@ -25,6 +25,7 @@ internal object LauncherFileDrags {
     private const val CALLBACK_VERSION = 1
     private const val CALLBACK_DRAG = IBinder.FIRST_CALL_TRANSACTION
     private const val CALLBACK_REFRESH = IBinder.FIRST_CALL_TRANSACTION + 1
+    private const val CALLBACK_ADD_TO_HOME = IBinder.FIRST_CALL_TRANSACTION + 2
 
     private class Host(val lifetime: IBinder, val callback: IBinder) {
         val death = IBinder.DeathRecipient { detach(lifetime) }
@@ -82,15 +83,25 @@ internal object LauncherFileDrags {
         callback?.let { transact(it, CALLBACK_REFRESH) {} }
     }
 
-    private inline fun transact(callback: IBinder, code: Int, write: (Parcel) -> Unit) {
+    fun notifyHomeChanged() {
+        host?.callback?.let { transact(it, CALLBACK_REFRESH) {} }
+    }
+
+    fun addToHome(uri: Uri): Boolean {
+        val callback = host?.callback ?: return false
+        return transact(callback, CALLBACK_ADD_TO_HOME) { data -> data.writeString(uri.toString()) }
+    }
+
+    private inline fun transact(callback: IBinder, code: Int, write: (Parcel) -> Unit): Boolean {
         val data = Parcel.obtain()
-        try {
+        return try {
             data.writeInterfaceToken(CALLBACK_DESCRIPTOR)
             data.writeInt(CALLBACK_VERSION)
             write(data)
             callback.transact(code, data, null, IBinder.FLAG_ONEWAY)
         } catch (_: RemoteException) {
             // Home may have stopped while Folder finished a transfer or gesture.
+            false
         } finally {
             data.recycle()
         }

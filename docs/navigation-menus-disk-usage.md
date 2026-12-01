@@ -59,7 +59,9 @@ The pin-board strip and the full breadcrumb box use the theme's alternate
 background (10% toward white on dark backgrounds, toward black on light ones).
 The file icon/list area keeps the normal theme background. Long-press file,
 folder, pin and selection menus have a leading emoji/symbol column; nested browser
-menus use the same action icons. Connection/location and disk-usage context menus
+menus use the same action icons. A readable `.iflink` also offers **Open link file in
+InfiniScribe** when Scribe is installed. This sends the link document itself as plain
+text, without following its target. Connection/location and disk-usage context menus
 include icons too. Labels/indexes still identify the original actions, independently
 of the decorative icon. Screen readers receive the action label once.
 

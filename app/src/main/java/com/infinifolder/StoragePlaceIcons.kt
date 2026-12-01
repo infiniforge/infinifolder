@@ -18,7 +18,6 @@ internal class StoragePlaceIcons(context: Context) {
     private val roots = object : android.util.LruCache<String, Roots>(32) {}
     @Volatile private var volumesAt = 0L
     @Volatile private var volumes = emptyList<StorageVolume>()
-    fun clear() { roots.evictAll(); volumesAt = 0L; volumes = emptyList() }
 
     private fun roots(authority: String): List<DocumentRootInfo> {
         val now = android.os.SystemClock.elapsedRealtime()

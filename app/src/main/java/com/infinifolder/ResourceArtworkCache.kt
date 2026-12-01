@@ -36,7 +36,26 @@ class ResourceArtworkCache(context: Context) {
     fun sidecar(uri: Uri, name: String = ""): ResourceEntry? {
         ResourceIconSidecars.find(uri)?.let { return it }
         if (ResourceIconSidecars.hasObserved(uri)) return null
-        // Direct exact-name lookup for standalone items; never enumerate the parent directory.
+        // One parent listing discovers canonical .icon.<filename>.<format> overrides
+        // for every sibling at once. The listing is indexed in memory, so later targets
+        // and redraws reuse the same association decision.
+        val targetRef = runtime.provider.refForUri(uri)
+        val parentRef = targetRef?.let { target ->
+            (runtime.provider.parent(target) as? ProviderResult.Success)?.value
+        }
+        if (parentRef != null) {
+            val parentUri = (runtime.provider.stat(parentRef) as? ProviderResult.Success)?.value?.uri
+            if (parentUri != null) {
+                val listing = runtime.provider.list(parentRef)
+                if (listing is ProviderResult.Success) {
+                    ResourceIconSidecars.observe(listing.value, parentUri,
+                        complete = !listing.isLoading, fresh = true)
+                    ResourceIconSidecars.find(uri)?.let { return it }
+                    if (listing.isLoading) return null
+                }
+            }
+        }
+        // Legacy direct checks remain a fallback for providers that cannot list parents.
         if (runtime.local.owns(uri)) {
             val file = runCatching { runtime.local.fileFor(uri) }.getOrNull() ?: return null
             val targetName = name.ifBlank { file.name }
@@ -287,6 +306,7 @@ class ResourceArtworkCache(context: Context) {
                         .putString("$p:sha256", digest(png)).putString("$p:signature", signature)
                         .putLong("$p:fetched", now).putBoolean("$p:program", true).apply()
                     ResourceIconSidecars.record(entry, published)
+                    com.infinifolder.ops.StorageMutationEvents.publish(listOf(entry.uri, published.uri))
                     memory.put(key, Saved(bitmap, signature, now, sidecarStamp = stamp(published), persisted = true, program = true))
                     DiagnosticLog.record("artwork.cache.saved", "name=${published.metadata.name} bytes=${png.size} provider=${published.ref.providerId}")
                 } catch (error: Exception) {
@@ -350,7 +370,6 @@ class ResourceArtworkCache(context: Context) {
         fun iconName(entry: ResourceEntry) = ".icon-${entry.metadata.name}.png"
         fun peekSaved(entry: ResourceEntry, size: Int): Saved? = memory.get(key(entry, size))
         fun peek(entry: ResourceEntry, size: Int): Bitmap? = peekSaved(entry, size)?.bitmap
-        fun clearMemory() { memory.evictAll() }
         fun invalidateResources(uris: Set<Uri>) {
             val prefixes = uris.map { "$it:" }
             memory.snapshot().keys.filter { key -> prefixes.any(key::startsWith) }.forEach { memory.remove(it) }
@@ -363,6 +382,15 @@ class ResourceArtworkCache(context: Context) {
 
 /** Listing-time exact-name index: no additional directory scan for icon discovery. */
 object ResourceIconSidecars {
+    private val invalidationListeners = java.util.concurrent.CopyOnWriteArrayList<(Set<Uri>) -> Unit>()
+    fun addInvalidationListener(listener: (Set<Uri>) -> Unit): AutoCloseable {
+        invalidationListeners += listener
+        return AutoCloseable { invalidationListeners -= listener }
+    }
+    private fun notifyInvalidated(targets: Set<Uri>) {
+        if (targets.isEmpty()) return
+        invalidationListeners.forEach { listener -> runCatching { listener(targets) } }
+    }
     private val observed = android.util.LruCache<String, Boolean>(4096)
     @Synchronized fun hasObserved(entry: ResourceEntry): Boolean = hasObserved(entry.uri)
     @Synchronized fun hasObserved(uri: Uri): Boolean {
@@ -413,28 +441,92 @@ object ResourceIconSidecars {
             }
         }
     }
-    data class DirectoryArtwork(val entry: ResourceEntry?, val observedAt: Long, val candidates: List<ResourceEntry> = emptyList(), val complete:Boolean=true)
+    data class DirectoryArtwork(
+        val entry: ResourceEntry?,
+        val observedAt: Long,
+        val candidates: List<ResourceEntry> = emptyList(),
+        val complete: Boolean = true,
+        val audioTargets: Set<Uri> = emptySet(),
+    )
     private val directoryArtwork = android.util.LruCache<String, DirectoryArtwork>(1024)
+    private val directoryRevisions = android.util.LruCache<String, Long>(4096)
+    private val coverGraphicRevisions = android.util.LruCache<String, Long>(4096)
     @Synchronized fun directory(entry: ResourceEntry): DirectoryArtwork? = directory(entry.uri)
     @Synchronized fun directory(uri: Uri): DirectoryArtwork? = directoryArtwork.get(uri.toString())
-        ?.takeIf { System.currentTimeMillis() - it.observedAt in 0 until 60 * 60 * 1000L }
+    @Synchronized fun directoryRevision(uri: Uri): Long = directoryRevisions.get(uri.toString()) ?: 0L
+    @Synchronized private fun advanceDirectoryRevision(uri: Uri) {
+        val old = directoryRevisions.get(uri.toString()) ?: 0L
+        directoryRevisions.put(uri.toString(), if (old == Long.MAX_VALUE) 0L else old + 1L)
+    }
+    @Synchronized fun coverGraphicRevision(uri: Uri): Long = coverGraphicRevisions.get(uri.toString()) ?: 0L
+    @Synchronized private fun advanceCoverGraphicRevision(uri: Uri) {
+        val old = coverGraphicRevisions.get(uri.toString()) ?: 0L
+        coverGraphicRevisions.put(uri.toString(), if (old == Long.MAX_VALUE) 0L else old + 1L)
+    }
     @Synchronized fun invalidateDirectory(uri: Uri) {
+        val affected = linkedSetOf(uri)
+        advanceDirectoryRevision(uri)
         directoryArtwork.remove(uri.toString())
+        affected += com.infinifolder.preview.AuthoritativeIconCache.markForRescan(
+            listOf(uri), com.infinifolder.preview.IconAuthority.EXPLICIT_OVERRIDE)
         if (com.infinifolder.archive.ArchiveUri.isArchiveUri(uri) &&
             com.infinifolder.archive.ArchiveUri.getEntryPath(uri).isEmpty()) {
-            com.infinifolder.archive.ArchiveUri.getSourceUri(uri)?.let { directoryArtwork.remove(it.toString()) }
+            com.infinifolder.archive.ArchiveUri.getSourceUri(uri)?.let { sourceUri ->
+                advanceDirectoryRevision(sourceUri)
+                directoryArtwork.remove(sourceUri.toString())
+                affected += com.infinifolder.preview.AuthoritativeIconCache.markForRescan(
+                    listOf(sourceUri), com.infinifolder.preview.IconAuthority.EXPLICIT_OVERRIDE)
+            }
         }
+        notifyInvalidated(affected)
     }
-    @Synchronized fun clearDirectories() {
-        directoryArtwork.evictAll()
+    @Synchronized fun invalidateResources(uris: Set<Uri>): Set<Uri> {
+        val affected = linkedSetOf<Uri>()
+        fun forgetTarget(target: Uri) {
+            sidecars.remove(target.toString())
+            observed.remove(target.toString())
+            parents.remove(target.toString())
+        }
+        uris.forEach { uri ->
+            affected += uri
+            val parent = parents.get(uri.toString())
+            val directory = parent?.let { directoryArtwork.get(it.toString()) }
+            val isCoverGraphic = directory?.candidates?.any { candidate ->
+                candidate.uri == uri && !com.infinifolder.preview.DirectoryIconResolver
+                    .isExplicitIconFileName(candidate.metadata.name)
+            } == true
+            forgetTarget(uri)
+            com.infinifolder.preview.AuthoritativeIconCache.invalidateTarget(uri)
+            if (isCoverGraphic && parent != null && directory != null) {
+                advanceCoverGraphicRevision(uri)
+                val targets = linkedSetOf(parent).apply { addAll(directory.audioTargets) }
+                affected += com.infinifolder.preview.AuthoritativeIconCache.invalidateSource(
+                    uri, com.infinifolder.preview.IconAuthority.DIRECTORY_COVER)
+                affected += com.infinifolder.preview.AuthoritativeIconCache.invalidateTargetsAtAuthority(
+                    targets, com.infinifolder.preview.IconAuthority.DIRECTORY_COVER)
+                affected += com.infinifolder.preview.AuthoritativeIconCache.markForRescan(
+                    targets, com.infinifolder.preview.IconAuthority.DIRECTORY_COVER)
+            } else {
+                affected += com.infinifolder.preview.AuthoritativeIconCache.invalidateSource(uri)
+            }
+        }
+        notifyInvalidated(affected)
+        return affected
     }
     @Synchronized fun observe(entries: List<ResourceEntry>, parent: Uri? = null, complete:Boolean=true,fresh:Boolean=false) {
+        val invalidatedTargets = linkedSetOf<Uri>()
         com.infinifolder.viewer.RawMediaConfigStore.observe(entries,complete,fresh)
+        val previousDirectory = parent?.let { directoryArtwork.get(it.toString()) }
+        val currentCandidates = if (parent != null)
+            com.infinifolder.preview.DirectoryIconResolver.candidates(entries) else emptyList()
         if (parent != null) {
+            val audioTargets = entries.asSequence().filter { entry ->
+                !entry.metadata.isDirectory && com.infinifolder.preview.AudioIconFormats.isAudio(
+                    com.infinifolder.mime.MimeRegistry.effective(entry.metadata.name, entry.metadata.mimeType))
+            }.map { it.uri }.toSet()
             val artwork = DirectoryArtwork(
                 com.infinifolder.preview.DirectoryIconResolver.findBestIcon(entries),
-                System.currentTimeMillis(),
-                com.infinifolder.preview.DirectoryIconResolver.candidates(entries), complete
+                System.currentTimeMillis(), currentCandidates, complete, audioTargets
             )
             directoryArtwork.put(parent.toString(), artwork)
             if (com.infinifolder.archive.ArchiveUri.isArchiveUri(parent) &&
@@ -444,10 +536,53 @@ object ResourceIconSidecars {
                 }
             }
         }
+        if (parent != null && complete && previousDirectory != null &&
+            iconCandidateSignature(previousDirectory.candidates) != iconCandidateSignature(currentCandidates)) {
+            val oldByUri = previousDirectory.candidates.associateBy { it.uri }
+            val newByUri = currentCandidates.associateBy { it.uri }
+            val changedSources = (oldByUri.keys + newByUri.keys).filter { source ->
+                oldByUri[source]?.let(::iconSourceSignature) != newByUri[source]?.let(::iconSourceSignature)
+            }
+            changedSources.forEach { source ->
+                val candidate = newByUri[source] ?: oldByUri[source] ?: return@forEach
+                val isExplicitIcon = com.infinifolder.preview.DirectoryIconResolver
+                    .isExplicitIconFileName(candidate.metadata.name)
+                val authority = if (isExplicitIcon) com.infinifolder.preview.IconAuthority.EXPLICIT_OVERRIDE
+                    else com.infinifolder.preview.IconAuthority.DIRECTORY_COVER
+                val affected = linkedSetOf(parent)
+                if (authority == com.infinifolder.preview.IconAuthority.DIRECTORY_COVER) {
+                    advanceCoverGraphicRevision(source)
+                    entries.asSequence().filter { entry ->
+                        !entry.metadata.isDirectory && com.infinifolder.preview.AudioIconFormats.isAudio(
+                            com.infinifolder.mime.MimeRegistry.effective(entry.metadata.name, entry.metadata.mimeType))
+                    }.forEach { affected += it.uri }
+                    invalidatedTargets += com.infinifolder.preview.AuthoritativeIconCache.invalidateSource(source, authority)
+                    invalidatedTargets += com.infinifolder.preview.AuthoritativeIconCache.invalidateTargetsAtAuthority(affected, authority)
+                } else {
+                    invalidatedTargets += com.infinifolder.preview.AuthoritativeIconCache.invalidateSource(source)
+                }
+                invalidatedTargets += com.infinifolder.preview.AuthoritativeIconCache.markForRescan(affected, authority)
+            }
+        }
         val named = entries.associateBy { it.metadata.name }
         entries.forEach { entry ->
             if (parent != null) parents.put(entry.uri.toString(), parent)
-            val sidecar = named[ResourceArtworkCache.iconName(entry)]?.takeUnless { it.metadata.isDirectory }
+            com.infinifolder.preview.AuthoritativeIconCache.ensureUnassigned(entry.uri)
+            val oldSidecar = sidecars.get(entry.uri.toString())
+            val associated = entries.asSequence().filter { candidate ->
+                !candidate.metadata.isDirectory &&
+                    com.infinifolder.preview.DirectoryIconResolver.isAssociatedOverrideFileName(
+                        candidate.metadata.name,entry.metadata.name)
+            }.sortedWith(compareBy<ResourceEntry> { it.metadata.name.lowercase(java.util.Locale.ROOT) }
+                .thenBy { it.metadata.name }).firstOrNull()
+            val sidecar = associated ?: named[ResourceArtworkCache.iconName(entry)]?.takeUnless { it.metadata.isDirectory }
+            if (oldSidecar?.let(::iconSourceSignature) != sidecar?.let(::iconSourceSignature)) {
+                oldSidecar?.let {
+                    invalidatedTargets += com.infinifolder.preview.AuthoritativeIconCache.invalidateSource(it.uri)
+                }
+                com.infinifolder.preview.AuthoritativeIconCache.invalidateTarget(entry.uri)
+                invalidatedTargets += entry.uri
+            }
             if(complete || sidecar!=null)observed.put(entry.uri.toString(), true)
             else observed.remove(entry.uri.toString())
             if (sidecar == null) {
@@ -456,5 +591,12 @@ object ResourceIconSidecars {
                 sidecars.put(entry.uri.toString(), sidecar)
             }
         }
+        notifyInvalidated(invalidatedTargets)
     }
+
+    private fun iconSourceSignature(entry: ResourceEntry) =
+        "${entry.uri}:${entry.metadata.sizeBytes}:${entry.metadata.modifiedAtMillis}:${entry.metadata.mimeType}"
+    private fun iconCandidateSignature(entries: List<ResourceEntry>) =
+        entries.map(::iconSourceSignature).sorted().joinToString("|")
+
 }

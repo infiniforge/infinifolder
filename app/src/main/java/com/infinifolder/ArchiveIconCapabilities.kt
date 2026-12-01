@@ -37,5 +37,4 @@ class ArchiveIconCapabilities(context: Context) {
         cache.put(key, Cached(result, System.currentTimeMillis()))
         return result
     }
-    fun clear() = cache.evictAll()
 }

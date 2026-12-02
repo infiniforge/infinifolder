@@ -44,11 +44,11 @@ class StorageDocumentsProvider : DocumentsProvider() {
             runtime.connections.list().forEach { connection ->
                 runtime.registry.rootUri(connection)?.let { roots += it to connection.displayName }
             }
-            app.contentResolver.persistedUriPermissions.filter { it.isReadPermission && it.uri.authority != AUTHORITY }
+            io.github.gretchycat.infiniselect.StorageAccess.persistedPermissions(app).filter { it.isReadPermission && it.uri.authority != AUTHORITY }
                 .forEach { permission ->
-                    if (android.provider.DocumentsContract.isTreeUri(permission.uri)) {
-                        val id = android.provider.DocumentsContract.getTreeDocumentId(permission.uri)
-                        roots += android.provider.DocumentsContract.buildDocumentUriUsingTree(permission.uri, id) to "Android storage"
+                    if (io.github.gretchycat.infiniselect.DocumentAccess.isTreeUri(permission.uri)) {
+                        val id = io.github.gretchycat.infiniselect.DocumentAccess.getTreeDocumentId(permission.uri)
+                        roots += io.github.gretchycat.infiniselect.DocumentAccess.buildDocumentUriUsingTree(permission.uri, id) to "Android storage"
                     }
                 }
             roots += ContainerLinksProvider.ROOT to "Saved containers"

@@ -212,8 +212,8 @@ public final class StartupReportActivity extends Activity {
 
     private void chooseOutput(int request, String mime, String name) {
         try {
-            startActivityForResult(new Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                .setType(mime).putExtra(Intent.EXTRA_TITLE, name), request);
+            startActivityForResult(io.github.gretchycat.infiniselect.StorageAccess.createDocumentIntent(this,
+                "infinifolder-debug", "Export diagnostic report", name, mime), request);
         } catch (Exception error) { Toast.makeText(this, "Cannot open save picker: " + error.getMessage(), Toast.LENGTH_LONG).show(); }
     }
 
@@ -235,7 +235,7 @@ public final class StartupReportActivity extends Activity {
                         if (bytes.length > 4 * 1024 * 1024) throw new java.io.IOException("Native trace exceeds the 4 MiB export limit");
                     }
                 } else if (request != SAVE_REPORT) return;
-                try (OutputStream output = getContentResolver().openOutputStream(uri, "wt")) {
+                try (OutputStream output = io.github.gretchycat.infiniselect.StorageAccess.openWrite(this, uri)) {
                     if (output == null) throw new java.io.IOException("The selected destination cannot be opened");
                     output.write(bytes);
                     output.flush();

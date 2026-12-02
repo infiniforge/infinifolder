@@ -21,6 +21,7 @@ class FileEntryCard(
     private val onEmptyAreaLongPress: (() -> Boolean)? = null,
     private val applicationCount: Int? = null,
     missingProgramInitially: Boolean = false,
+    private val showLinkBadge: Boolean = true,
 ) {
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density).toInt()
     private val cardTheme = com.infinifolder.theme.ThemeManager.activeTheme
@@ -95,7 +96,7 @@ class FileEntryCard(
                     }
                 }, FrameLayout.LayoutParams(dp(20), dp(20), Gravity.TOP or Gravity.START))
             }
-            if (isShortcut || entry.metadata.isSymbolicLink) {
+            if (showLinkBadge && (isShortcut || entry.metadata.isSymbolicLink)) {
                 val isBroken = entry.metadata.isBrokenLink
                 val linkBadge = TextView(context).apply {
                     text = if (isBroken) "⊘" else "↗"

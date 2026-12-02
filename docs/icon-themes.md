@@ -151,3 +151,14 @@ explicit artwork alias. Corporate place/category variants remain the sole source
 exception. New artwork is reviewed twelve icons at a time under `drafts/`, which
 the packager never searches. Accessibility, System and Other are described
 proposals in the catalog; existing Android category aliases are reused.
+
+## Directory shortcuts in embedded browsers
+
+A `.iflink` pointing to a directory uses the destination's directory name and
+metadata for both first rendering and cached theme redraws. Its containing
+folder's `directoryIcons` setting selects category or folder artwork, independent
+of the style used when browsing the target in another listing. Explicit shortcut
+icons and destination artwork overrides retain their existing priority. Restoring
+a directory icon must not feed the `.iflink` file metadata into the file/container
+renderer: that previously replaced dock folder shortcuts with generic archive boxes.
+Debug snapshots include directory-shortcut cache records and their target/style.

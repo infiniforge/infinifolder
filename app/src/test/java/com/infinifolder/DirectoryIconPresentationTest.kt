@@ -19,6 +19,20 @@ class DirectoryIconPresentationTest {
         assertFalse(DirectoryIconPresentation.categories(file.uri))
     }
 
+    @Test fun shortcutPresentationBelongsToTheLinkRatherThanChangingItsTarget() {
+        val link = entry("dock/03 Photography.iflink", false)
+        val target = entry("programs/Photography")
+        DirectoryIconPresentation.observe(listOf(target), "folder")
+        DirectoryIconPresentation.observe(listOf(link), "category")
+        assertTrue(DirectoryIconPresentation.categories(link.uri))
+        assertFalse(DirectoryIconPresentation.categories(target.uri))
+        DirectoryIconPresentation.observe(listOf(link), "folder")
+        assertFalse(DirectoryIconPresentation.categories(link.uri))
+        DirectoryIconPresentation.observe(listOf(link), "category")
+        DirectoryIconPresentation.observe(listOf(link), null)
+        assertFalse(DirectoryIconPresentation.categories(link.uri))
+    }
+
     @Test fun explicitFolderSettingAndRemovingMetadataRestoreFolderArtwork() {
         val folder = entry("Books")
         DirectoryIconPresentation.observe(listOf(folder), "category")

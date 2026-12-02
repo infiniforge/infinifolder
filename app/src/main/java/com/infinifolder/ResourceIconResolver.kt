@@ -137,15 +137,17 @@ class ResourceIconResolver(context: Context) {
     private fun targetRevision(entry: ResourceEntry): String =
         "icon-target-v1:${entry.uri}:${entry.metadata.name}:${entry.metadata.mimeType}:${entry.metadata.sizeBytes}:" +
             "${entry.metadata.modifiedAtMillis}:${entry.metadata.isDirectory}:${com.infinifolder.viewer.RawMediaConfigStore.revision(entry)}:" +
-            DirectoryIconPresentation.revision(entry.uri)
+            DirectoryIconPresentation.revision(entry.uri) +
+            if (ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType)) ":directory-link-artwork-v2" else ""
     private fun authorityPolicyRevision() = "icon-authority-v1"
 
     /** Snapshot only: do not trigger discovery, theme extraction, or decoding during a dump. */
     fun debugFolderState(entries: List<ResourceEntry>): String = buildString {
         append(theme.debugFolderState())
-        entries.filter { it.metadata.isDirectory }.take(64).forEach { entry ->
+        entries.filter { it.metadata.isDirectory || ShortcutInfo.isShortcut(it.metadata.name, it.metadata.mimeType) }.take(64).forEach { entry ->
             val record = AuthoritativeIconCache.get(entry.uri, targetRevision(entry), authorityPolicyRevision())
             append("\nfolderCache name=${entry.metadata.name} uri=${entry.uri} source=${record?.sourceKind}")
+            peekShortcut(entry)?.let { append(" linkTarget=${it.targetUri} directoryArtwork=${DirectoryIconPresentation.revision(entry.uri)}") }
             append(" authority=${record?.authority} sourceUri=${record?.sourceUri} sourceRevision=${record?.sourceRevision}")
             append(" renderKey=${record?.renderedKey} pixels=${record?.let(AuthoritativeIconCache::bitmap)?.let { "${it.width}x${it.height} bitmap=${it.generationId}" }}")
         }
@@ -352,8 +354,18 @@ class ResourceIconResolver(context: Context) {
             }
             return cached.sourceUri?.let { decoder.decode(it,size) }
         }
-        if (cached.sourceKind == "directory-theme" || cached.sourceKind == "container-theme")
-            return directoryTheme(entry,size).bitmap
+        if (cached.sourceKind == "directory-theme" || cached.sourceKind == "container-theme") {
+            // The cache belongs to the displayed link, but these pixels belong
+            // to its directory target. Rendering the .iflink as a file instead
+            // selects the generic package/archive icon.
+            val target = if (ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType)) {
+                val info = shortcutInfo(entry) ?: return null
+                val uri = runCatching { Uri.parse(info.targetUri) }.getOrNull() ?: return null
+                DirectoryLinkArtwork.targetEntry(entry, uri,
+                    info.targetIsDirectory || cached.directory, info.targetMimeType)
+            } else entry
+            return directoryTheme(target, size, entry.uri).bitmap
+        }
         if (cached.sourceKind == "place-theme") {
             val placeId = storagePlaces.forUri(entry.uri)
             return placeId?.let { theme.resolvePlaceIcon(it,size) } ?: directoryTheme(entry,size).bitmap
@@ -495,14 +507,7 @@ class ResourceIconResolver(context: Context) {
         return overrideBitmap(rule.overrideIcon,null,size) ?: theme.resolveLogicalIcon(rule.iconName,size)
     }
     private fun documentThumbnail(uri: Uri, size: Int): Bitmap? = IconWork.bounded(lane="thumbnail:content") {
-        val flags=appContext.contentResolver.query(uri,
-            arrayOf(android.provider.DocumentsContract.Document.COLUMN_FLAGS),null,null,null)?.use { cursor ->
-            if(cursor.moveToFirst())cursor.getLong(0) else 0L
-        } ?: 0L
-        if(flags and android.provider.DocumentsContract.Document.FLAG_SUPPORTS_THUMBNAIL.toLong()!=0L)
-            android.provider.DocumentsContract.getDocumentThumbnail(appContext.contentResolver,uri,
-                android.graphics.Point(size,size),null)
-        else null
+        io.github.gretchycat.infiniselect.DocumentAccess.thumbnail(appContext, uri, size)
     }
     private fun linkedTargetUri(entry: ResourceEntry): Uri? = shortcutInfo(entry)?.targetUri
         ?.let { runCatching { Uri.parse(IconRegistry.normalizeUri(it)) }.getOrNull() }
@@ -522,7 +527,7 @@ class ResourceIconResolver(context: Context) {
             mimeType = "application/vnd.android.package-archive", authoritativeUri = uri,
             sourceRevision = "app:$packageName:$updatedAt")
     }
-    private fun resolve(entry: ResourceEntry,size: Int,seen: MutableSet<ResourceRef>): Icon {
+    private fun resolve(entry: ResourceEntry,size: Int,seen: MutableSet<ResourceRef>, presentationUri: Uri = entry.uri): Icon {
         val base=fallback(entry,size)
         browserLocation(entry.uri,entry.metadata.name,size)?.let { return it }
         if(!seen.add(entry.ref) || seen.size>16)return base.copy(bitmap=LinkIcons.protocol("BROKEN",size),source="broken-link")
@@ -545,7 +550,7 @@ class ResourceIconResolver(context: Context) {
             val sidecar=IconWork.bounded(lane="metadata:${entry.ref.providerId}") { artworkCache.load(entry,size,false) }
             if(sidecar!=null && !sidecar.generated && IconBitmapUsability.visible(sidecar.bitmap))
                 return base.copy(bitmap=sidecar.bitmap,source="file-override",authoritativeUri=artworkCache.sidecar(entry)?.uri)
-            return directory(entry,size,seen)
+            return directory(entry,size,seen,presentationUri)
         }
         // Pass 2: validate the suffix-selected identity before metadata or
         // thumbnail work. Identity results are cached independently per source.
@@ -643,7 +648,7 @@ class ResourceIconResolver(context: Context) {
         return base.copy(mimeType=resolvedIdentity.mimeType,pending=artworkPending)
     }
     /** Shared folder/device baseline. Bounded Android root metadata only, no directory listing. Worker-only. */
-    fun directoryTheme(entry:ResourceEntry,size:Int):Icon {
+    fun directoryTheme(entry:ResourceEntry,size:Int,presentationUri:Uri=entry.uri):Icon {
         if(AppsUri.isRoot(entry.uri))return installedApplications(entry.metadata.name,size)
         val original=fallback(entry,size)
         val metadata=directoryIconMetadata(entry)
@@ -656,7 +661,7 @@ class ResourceIconResolver(context: Context) {
                 ?: FileTypeIcons.bitmap(metadata.copy(mimeType=id.mimeType),size,id.mimeType)
             return original.copy(bitmap=artwork,source="container-theme",mimeType=id.mimeType)
         }
-        if (DirectoryIconPresentation.categories(entry.uri)) {
+        if (DirectoryIconPresentation.categories(presentationUri)) {
             theme.resolveAppCategoryIcon(entry.metadata.name, size)?.let { category ->
                 return original.copy(bitmap=category, source="directory-theme")
             }
@@ -717,8 +722,8 @@ class ResourceIconResolver(context: Context) {
             retries.schedule({notifyChanged(entry.uri)},500,TimeUnit.MILLISECONDS)
         if(!pending)retryCounts.remove(entry.uri.toString())
     }
-    private fun directory(entry: ResourceEntry,size: Int,seen:MutableSet<ResourceRef>): Icon {
-        val base=directoryTheme(entry,size)
+    private fun directory(entry: ResourceEntry,size: Int,seen:MutableSet<ResourceRef>,presentationUri:Uri): Icon {
+        val base=directoryTheme(entry,size,presentationUri)
         fun sourceIcon(pending:Boolean):Icon {
             // Mounting changes navigation capability, not the source file's icon.
             // This also shares EPUB/PDF cover and per-file override behavior with
@@ -777,7 +782,7 @@ class ResourceIconResolver(context: Context) {
     }
     /** Use the owning provider for every storage target, including bound remote URIs.
      * An idle/offline connection needs no new login or network request just to draw a link. */
-    private fun resolveTarget(target:Uri,name:String,directory:Boolean,mime:String?,size:Int,seen:MutableSet<ResourceRef>):Icon? {
+    private fun resolveTarget(target:Uri,name:String,directory:Boolean,mime:String?,size:Int,seen:MutableSet<ResourceRef>,presentationUri:Uri?=null):Icon? {
         if(target.scheme?.lowercase() in setOf("magnet","torrent"))return null
         val ref=runtime.provider.refForUri(target) ?: return null
         val resource=NetworkIconTargets.resource(appContext,target)
@@ -785,6 +790,11 @@ class ResourceIconResolver(context: Context) {
         if(resource==null || NetworkConnectionStatus.state(resource)==NetworkConnectionStatus.State.CONNECTED) {
             val entry=(IconWork.bounded(lane="metadata:${ref.providerId}") {runtime.provider.stat(ref)} as? ProviderResult.Success)?.value
             if(entry!=null) {
+                // A folder link uses its containing directory's presentation.
+                // Keep that baseline in the link cache, not the target's cache,
+                // so browsing the target elsewhere cannot change these pixels.
+                if (entry.metadata.isDirectory && presentationUri != null)
+                    return resolve(entry, size, seen, presentationUri)
                 // Reuse the actual target's icon cache; nested links still need cycle checks.
                 val cacheable=entry.ref !in seen && LinkResolver.kind(entry.metadata)==null
                 if(cacheable && !needsResolution(entry)) cached(entry,size)?.let {return it}
@@ -807,7 +817,7 @@ class ResourceIconResolver(context: Context) {
         val metadata=ResourceMetadata(targetName,if(directory)"vnd.android.document/directory" else
             MimeRegistry.effective(targetName,mime),null,null,directory)
         val entry=ResourceEntry(ref,metadata,target)
-        if(directory)return directoryTheme(entry,size)
+        if(directory)return directoryTheme(entry,size,presentationUri ?: entry.uri)
         val identity=identityResolver.resolve(metadata.name,metadata.mimeType) {null}
         val record=registry.mime(identity.mimeType)
         val override = overrideBitmap(record.overrideIcon, identity.mimeType, size)
@@ -837,7 +847,7 @@ class ResourceIconResolver(context: Context) {
         applicationIcon(target,label,size)?.let { return it }
         browserLocation(target,label,size)?.let { return it.copy(label=label) }
         val scheme=target.scheme.orEmpty().lowercase()
-        resolveTarget(target,label,info.targetIsDirectory,info.targetMimeType,size,seen)?.let {return it.copy(label=label)}
+        resolveTarget(target,label,info.targetIsDirectory,info.targetMimeType,size,seen,entry.uri)?.let {return it.copy(label=label)}
         if(scheme=="content") {
             val thumbnail=documentThumbnail(target,size)
             if(thumbnail!=null)return base.copy(bitmap=thumbnail,source="content-provider-thumbnail",

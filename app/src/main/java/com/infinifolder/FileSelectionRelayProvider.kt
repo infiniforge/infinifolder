@@ -361,7 +361,7 @@ class FileSelectionRelayProvider : ContentProvider() {
             is ProviderResult.Unsupported -> throw IOException("This storage provider cannot stream the selected file")
         }
         return when (source.scheme) {
-            "content" -> context.contentResolver.openInputStream(source)
+            "content" -> io.github.gretchycat.infiniselect.StorageAccess.openRead(context, source)
                 ?: throw IOException("The selected content provider returned no stream")
             "file" -> File(source.path ?: throw IOException("Selected file URI has no path")).inputStream()
             else -> throw IOException("No storage provider can read the selected source")

@@ -38,3 +38,5 @@ standalone build instructions.
 ## Shared ecosystem documentation
 
 - [InfiniForge ecosystem map](ECOSYSTEM.md) — generated overview; synchronized from the organization manifest.
+
+- [File selection and storage gateway](storage-gateway.md).

@@ -1,5 +1,7 @@
 package com.infinifolder
 
+import io.github.gretchycat.infiniselect.StorageAccess
+
 import io.github.gretchycat.infinemesh.ModelFormats
 
 import io.github.gretchycat.infinistream.copy as copyStream
@@ -40,7 +42,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
 import android.os.Environment
-import android.provider.DocumentsContract
+import io.github.gretchycat.infiniselect.DocumentAccess
 import android.os.storage.StorageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -1237,7 +1239,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
     }
 
     private fun readExternalShortcut(uri: Uri): ShortcutInfo {
-        val bytes = contentResolver.openInputStream(uri)?.use { input ->
+        val bytes = StorageAccess.openRead(this, uri)?.use { input ->
             val output = java.io.ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             while (true) {
@@ -2214,9 +2216,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 return
             }
         val send = Intent(Intent.ACTION_VIEW).apply {
-            setDataAndType(directory, DocumentsContract.Document.MIME_TYPE_DIR)
+            setDataAndType(directory, DocumentAccess.Document.MIME_TYPE_DIR)
             putExtra("displayName", title)
-            putExtra("mimeType", DocumentsContract.Document.MIME_TYPE_DIR)
+            putExtra("mimeType", DocumentAccess.Document.MIME_TYPE_DIR)
             putExtra(FileSelectionContract.EXTRA_RESULT_DIRECTORY, directory.toString())
             putExtra(FileSelectionContract.EXTRA_RESULT_DIRECTORY_NAME,
                 title.removePrefix("Media from ").takeIf(String::isNotBlank) ?: "Media directory")
@@ -3697,10 +3699,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 text = "Browse…"
                 setOnClickListener {
                     pendingSftpFileCallback = { text -> targetInput.setText(text) }
-                    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                        addCategory(Intent.CATEGORY_OPENABLE)
-                        type = "*/*"
-                    }
+                    val intent = StorageAccess.openIntent(
+                        this@MainActivity, "infinifolder", "InfiniFolder", "*/*")
                     startActivityForResult(intent, pickSftpFileRequest)
                 }
             }
@@ -4436,14 +4436,12 @@ open class MainActivity : Activity(), DebugDumpObserver {
     private fun findAuthorizedDocument(target: Uri): Uri? {
         val authority = target.authority ?: return null
         val targetId = try { uriDocumentId(target) } catch (_: Exception) { return null }
-        contentResolver.persistedUriPermissions.filter {
+        StorageAccess.persistedPermissions(this).filter {
             it.isReadPermission && it.uri.authority == authority && it.uri.pathSegments.contains("tree")
         }.forEach { permission ->
             try {
-                val document = DocumentsContract.buildDocumentUriUsingTree(permission.uri, targetId)
-                contentResolver.query(document, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID), null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) return document
-                }
+                val document = DocumentAccess.buildDocumentUriUsingTree(permission.uri, targetId)
+                if (DocumentAccess.documentExists(this, document)) return document
             } catch (_: Exception) { /* This grant does not cover the target, or its provider is unavailable. */ }
         }
         return null
@@ -4455,10 +4453,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
             requestSharedStorageAccess()
             return
         }
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT_TREE).addFlags(
-            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
-        )
-        initialUri?.let { intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, it) }
+        val intent = StorageAccess.providerDirectoryIntent(this, initialUri, true)
+        initialUri?.let { intent.putExtra(DocumentAccess.EXTRA_INITIAL_URI, it) }
         pendingTreeSourceKey = sourceKey
         pendingTreeTarget = initialUri
         pendingTreeAuthority = expectedAuthority
@@ -4469,8 +4465,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
         try {
             startActivityForResult(intent, pickTreeRequest)
         } catch (firstFailure: Exception) {
-            if (initialUri != null && intent.hasExtra(DocumentsContract.EXTRA_INITIAL_URI)) {
-                intent.removeExtra(DocumentsContract.EXTRA_INITIAL_URI)
+            if (initialUri != null && intent.hasExtra(DocumentAccess.EXTRA_INITIAL_URI)) {
+                intent.removeExtra(DocumentAccess.EXTRA_INITIAL_URI)
                 try { startActivityForResult(intent, pickTreeRequest) }
                 catch (secondFailure: Exception) {
                     pendingTreeSourceKey = null
@@ -4506,7 +4502,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 return
             }
             val persisted = try {
-                contentResolver.takePersistableUriPermission(uri, grants)
+                StorageAccess.retain(this, uri, grants)
                 true
             } catch (_: SecurityException) { false }
             if (persisted) refreshTreeGrant(treeRoots, uri)
@@ -4604,7 +4600,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 if (pickedUri != null && receiver != null) {
                     io.execute {
                         try {
-                            contentResolver.openInputStream(pickedUri)?.use { stream ->
+                            StorageAccess.openRead(this, pickedUri)?.use { stream ->
                                 val text = stream.bufferedReader(java.nio.charset.StandardCharsets.UTF_8).readText()
                                 runOnUiThread { receiver(text) }
                             }
@@ -5757,7 +5753,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
         else null
         val card = FileEntryCard(this, entry, asGrid, iconSizeDp, dark, isSelected,
             ::onEmptyAreaLongPress, applicationBadgeCount(entry),
-            missingProgramInitially = missingProgramTarget(entry, shortcut))
+            missingProgramInitially = missingProgramTarget(entry, shortcut),
+            showLinkBadge = LinkBadgePresentation.show(localProvider, current))
         val box = card.container
         if (!asGrid) {
             // List rows must span the pane so blank row space remains part of the
@@ -7243,7 +7240,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             }
             val hasLocalAccess = localProvider.hasAccess()
             val grantedRoots = try {
-                contentResolver.persistedUriPermissions
+                StorageAccess.persistedPermissions(this)
                     .filter { it.isReadPermission && it.uri.pathSegments.contains("tree") }
                     .map { it.uri }
                     .filterNot { AppDocumentSources.isAppAuthority(it) || AppsUri.isAppsUri(it) || SftpUri.isSftpUri(it) || FtpUri.isFtpUri(it) || SmbUri.isSmbUri(it) || WebDavUri.owns(it) || ArchiveUri.isArchiveUri(it) }
@@ -9331,7 +9328,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 ?: resourceIconResolver.peekShortcut(pin.entry)
             val fileCard = FileEntryCard(this, pin.entry, true, sideDp, dark,
                 applicationCount = applicationBadgeCount(pin.entry),
-                missingProgramInitially = missingProgramTarget(pin.entry, pinShortcut))
+                missingProgramInitially = missingProgramTarget(pin.entry, pinShortcut),
+                showLinkBadge = false)
             val card = fileCard.container.apply { minimumWidth = dp(48); minimumHeight = dp(48) }
             val cachedPinIcon = resourceIconResolver.peekCached(pin.entry, side)
             val initialPinIcon = FileIconView.createDefault(this, pin.entry, pin.entry.metadata, true, sideDp).apply {
@@ -10610,7 +10608,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
         accessIo.execute {
             val grantedRoots = try {
-                contentResolver.persistedUriPermissions
+                StorageAccess.persistedPermissions(this)
                     .filter { it.isReadPermission && it.uri.pathSegments.contains("tree") }
                     .map { it.uri }
                     .filterNot { AppsUri.isAppsUri(it) }
@@ -10693,11 +10691,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
         showPropertiesDialog(entry)
     }
     private fun removeAuthorizedRoot(uri: Uri) {
-        contentResolver.persistedUriPermissions.firstOrNull { it.uri == uri }?.let { permission ->
+        StorageAccess.persistedPermissions(this).firstOrNull { it.uri == uri }?.let { permission ->
             var flags = 0
             if (permission.isReadPermission) flags = flags or Intent.FLAG_GRANT_READ_URI_PERMISSION
             if (permission.isWritePermission) flags = flags or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-            try { contentResolver.releasePersistableUriPermission(uri, flags) } catch (_: SecurityException) { }
+            try { StorageAccess.release(this, uri, flags) } catch (_: SecurityException) { }
         }
         shared.edit().apply {
             if (shared.getString("root", null) == uri.toString()) remove("root")
@@ -11316,21 +11314,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
     }
 
     private fun pickThemeArchiveLauncher() {
-        val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-            addCategory(Intent.CATEGORY_OPENABLE)
-            type = "*/*"
-        }
         try {
-            startActivityForResult(intent, pickThemeArchiveRequest)
-        } catch (_: Exception) {
-            val getIn = Intent(Intent.ACTION_GET_CONTENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE)
-                type = "*/*"
-            }
-            try { startActivityForResult(getIn, pickThemeArchiveRequest) }
-            catch (e: Exception) {
-                Toast.makeText(this, "No file picker available: ${e.message}", Toast.LENGTH_SHORT).show()
-            }
+            startActivityForResult(StorageAccess.openIntent(
+                this, "infinifolder", "Import icon theme", "*/*"), pickThemeArchiveRequest)
+        } catch (error: Exception) {
+            Toast.makeText(this, "Cannot open file selection: ${error.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -11349,7 +11337,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         imageIo.execute {
             try {
                 val info = iconThemeManager.importThemeFromArchive(
-                    openStream = { contentResolver.openInputStream(uri) ?: throw java.io.IOException("Cannot open input stream") },
+                    openStream = { StorageAccess.openRead(this, uri) ?: throw java.io.IOException("Cannot open input stream") },
                     archiveFileName = fileName
                 ) { msg ->
                     runOnUiThread { progress.setMessage(msg) }
@@ -14134,7 +14122,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                         val inStream = if (imageUri.scheme == "file" && imageUri.path != null) {
                             File(imageUri.path!!).inputStream()
                         } else {
-                            contentResolver.openInputStream(imageUri)
+                            StorageAccess.openRead(this, imageUri)
                                 ?: throw java.io.IOException("Cannot open image from clipboard")
                         }
                         val createRes = provider.createFile(resourceRef(destDirUri), fileName, mimeType)
@@ -14185,27 +14173,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
     }
 
     private fun launchCustomIconPicker() {
-        val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
-            type = "image/*"
-            addCategory(Intent.CATEGORY_OPENABLE)
-            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        }
         try {
-            startActivityForResult(intent, pickCustomIconRequest)
-        } catch (_: Exception) {
-            try {
-                val fallback = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
-                    type = "image/*"
-                    addCategory(Intent.CATEGORY_OPENABLE)
-                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                }
-                startActivityForResult(fallback, pickCustomIconRequest)
-            } catch (e: Exception) {
-                pendingIconTargetType = null
-                pendingIconTargetUri = null
-                pendingIconTargetMime = null
-                Toast.makeText(this, "Could not open image selector: ${e.message}", Toast.LENGTH_SHORT).show()
-            }
+            startActivityForResult(StorageAccess.openIntent(
+                this, "infinifolder", "Choose icon", "image/*"), pickCustomIconRequest)
+        } catch (error: Exception) {
+            Toast.makeText(this, "Cannot open icon selection: ${error.message}", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -14261,7 +14233,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }
         val mimeType = try { contentResolver.getType(sourceImageUri) } catch (_: Exception) { null }
         val imageBytes = (try {
-            contentResolver.openInputStream(sourceImageUri)?.use { it.readBytes() }
+            StorageAccess.openRead(this, sourceImageUri)?.use { it.readBytes() }
         } catch (_: Exception) {
             null
         }) ?: (try {
@@ -16610,11 +16582,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
             File(treeUri.path ?: "").name.ifEmpty { "Root" }
         } else {
             val id = uriDocumentId(treeUri)
-            val document = runCatching { DocumentsContract.buildDocumentUriUsingTree(treeUri, id) }.getOrNull()
+            val document = runCatching { DocumentAccess.buildDocumentUriUsingTree(treeUri, id) }.getOrNull()
             if (document != null) {
-                contentResolver.query(document, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
-                }
+                DocumentAccess.displayName(this, document)
             } else null
         }
     } catch (_: Exception) { null }
@@ -16669,13 +16639,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
             treeUri.path
         } else {
             val selectedId = uriDocumentId(treeUri)
-            val selectedDocument = runCatching { DocumentsContract.buildDocumentUriUsingTree(treeUri, selectedId) }.getOrNull() ?: return null
-            val path = runCatching { DocumentsContract.findDocumentPath(contentResolver, selectedDocument)?.path }.getOrNull() ?: return null
+            val selectedDocument = runCatching { DocumentAccess.buildDocumentUriUsingTree(treeUri, selectedId) }.getOrNull() ?: return null
+            val path = runCatching { DocumentAccess.findDocumentPath(contentResolver, selectedDocument)?.path }.getOrNull() ?: return null
             val names = path.mapNotNull { documentId ->
-                val uri = runCatching { DocumentsContract.buildDocumentUriUsingTree(treeUri, documentId) }.getOrNull() ?: return@mapNotNull null
-                contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_DISPLAY_NAME), null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) cursor.getString(0) else null
-                }
+                val uri = runCatching { DocumentAccess.buildDocumentUriUsingTree(treeUri, documentId) }.getOrNull() ?: return@mapNotNull null
+                DocumentAccess.displayName(this, uri)
             }
             names.takeIf { it.isNotEmpty() }?.joinToString(" / ")
         }
@@ -16684,10 +16652,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
     private fun uriDocumentId(uri: Uri): String = try {
         when {
             uri.pathSegments.firstOrNull() == "document" || uri.pathSegments.getOrNull(2) == "document" ->
-                runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
+                runCatching { DocumentAccess.getDocumentId(uri) }.getOrNull()
                     ?: uri.lastPathSegment ?: uri.path?.removePrefix("/") ?: uri.toString()
             uri.pathSegments.firstOrNull() == "tree" ->
-                runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull()
+                runCatching { DocumentAccess.getTreeDocumentId(uri) }.getOrNull()
                     ?: uri.lastPathSegment ?: uri.path?.removePrefix("/") ?: uri.toString()
             else ->
                 uri.lastPathSegment ?: uri.path?.removePrefix("/") ?: uri.toString()

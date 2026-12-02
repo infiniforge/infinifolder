@@ -41,17 +41,17 @@ internal class SelectionStorageBroker(private val app: Context) {
                         roots += it to connection.displayName
                     }
                 }
-                app.contentResolver.persistedUriPermissions
+                io.github.gretchycat.infiniselect.StorageAccess.persistedPermissions(app)
                     .filter {
                         it.isReadPermission &&
-                            android.provider.DocumentsContract.isTreeUri(it.uri) &&
+                            io.github.gretchycat.infiniselect.DocumentAccess.isTreeUri(it.uri) &&
                             it.uri.authority != StorageDocumentsProvider.AUTHORITY
                     }
                     .forEach {
                         roots +=
-                            android.provider.DocumentsContract.buildDocumentUriUsingTree(
+                            io.github.gretchycat.infiniselect.DocumentAccess.buildDocumentUriUsingTree(
                                 it.uri,
-                                android.provider.DocumentsContract.getTreeDocumentId(it.uri),
+                                io.github.gretchycat.infiniselect.DocumentAccess.getTreeDocumentId(it.uri),
                             ) to "Android storage"
                     }
                 roots += ContainerLinksProvider.ROOT to "Saved containers"

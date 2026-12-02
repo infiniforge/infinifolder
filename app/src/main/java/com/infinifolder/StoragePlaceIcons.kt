@@ -5,7 +5,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.storage.StorageManager
 import android.os.storage.StorageVolume
-import android.provider.DocumentsContract
+import io.github.gretchycat.infiniselect.DocumentAccess
 import com.infinifolder.storage.*
 import java.util.Locale
 
@@ -81,8 +81,8 @@ internal class StoragePlaceIcons(context: Context) {
             return null
         }
         if (uri.scheme != "content") return null
-        val id = runCatching { DocumentsContract.getDocumentId(uri) }.getOrNull()
-            ?: runCatching { DocumentsContract.getTreeDocumentId(uri) }.getOrNull() ?: return null
+        val id = runCatching { DocumentAccess.getDocumentId(uri) }.getOrNull()
+            ?: runCatching { DocumentAccess.getTreeDocumentId(uri) }.getOrNull() ?: return null
         val authority = uri.authority ?: return null
         // Inner folders keep folder artwork. An arbitrary tree grant is not necessarily a device root.
         return roots(authority).firstOrNull { it.documentId == id }?.let { root ->

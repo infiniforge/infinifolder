@@ -24,7 +24,7 @@ import android.os.Handler
 import android.os.SystemClock
 import android.os.ResultReceiver
 import android.os.storage.StorageManager
-import android.provider.DocumentsContract
+import io.github.gretchycat.infiniselect.DocumentAccess
 import android.provider.Settings
 import android.view.DragEvent
 import android.view.Gravity
@@ -238,6 +238,7 @@ internal class FolderBrowserController(
     private var selectionMode = false
     private var selectionAllowMultiple = false
     private var selectionSaveMode = false
+    private var selectionDirectoryMode = false
     private var selectionSaveFileName: String? = null
     private var selectionNewFileMimeType: String? = null
     private var selectionNewFileExtension: String? = null
@@ -350,6 +351,7 @@ internal class FolderBrowserController(
         selectionMode = intent?.getBooleanExtra(EXTRA_SELECTION_MODE, false) == true
         selectionAllowMultiple = intent?.getBooleanExtra(EXTRA_ALLOW_MULTIPLE, false) == true
         selectionSaveMode = intent?.getBooleanExtra(EXTRA_SELECTION_SAVE_MODE, false) == true
+        selectionDirectoryMode = intent?.getBooleanExtra(io.github.gretchycat.infiniselect.StorageAccess.EXTRA_DIRECTORY_ONLY, false) == true
         selectionSaveFileName = intent?.getStringExtra(FileSelectionContract.EXTRA_SAVE_FILE_NAME)
         selectionNewFileMimeType =
             intent?.getStringExtra(FileSelectionContract.EXTRA_NEW_FILE_MIME_TYPE)
@@ -1939,12 +1941,12 @@ internal class FolderBrowserController(
             }
 
         runCatching {
-            contentResolver.persistedUriPermissions
-                .filter { it.isReadPermission && DocumentsContract.isTreeUri(it.uri) }
+            io.github.gretchycat.infiniselect.StorageAccess.persistedPermissions(this)
+                .filter { it.isReadPermission && DocumentAccess.isTreeUri(it.uri) }
                 .forEach { permission ->
                     val uri = permission.uri
                     val documentId =
-                        runCatching { DocumentsContract.getTreeDocumentId(uri) }
+                        runCatching { DocumentAccess.getTreeDocumentId(uri) }
                             .getOrNull()
                             .orEmpty()
                     if (localAccess && documentId == "primary:") return@forEach
@@ -2255,7 +2257,8 @@ internal class FolderBrowserController(
             val missingProgram = missingProgramTarget(entry)
             val card = FileEntryCard(this, entry, cardIconMode, cardIconDp,
                 ThemeManager.activeTheme.isDark, applicationCount = appCount,
-                missingProgramInitially = missingProgram)
+                missingProgramInitially = missingProgram,
+                showLinkBadge = com.infinifolder.LinkBadgePresentation.show(runtime.local, current))
             val pixelSize = ((if (cardIconMode) cardIconDp else 44) * density).roundToInt()
             val cachedFirstFrame = iconResolver.peekCached(entry, pixelSize)
             val initialIcon = FileIconView.createDefault(this, entry, entry.metadata, cardIconMode, cardIconDp).apply {
@@ -3137,11 +3140,12 @@ internal class FolderBrowserController(
             else View.GONE
         selectionDoneView?.text =
             when {
+                selectionDirectoryMode -> "Use this folder"
                 selectionSaveMode -> "Save here"
                 else -> "Open (${selectedEntries.size})"
             }
         selectionDoneView?.contentDescription =
-            if (selectionSaveMode) "Save in this directory" else "Finish selecting files"
+            if (selectionDirectoryMode) "Select this directory" else if (selectionSaveMode) "Save in this directory" else "Finish selecting files"
         normalActionView?.visibility = if (selectionMode && !openEmbeddedSelections) View.GONE else View.VISIBLE
     }
 
@@ -3568,6 +3572,7 @@ internal class FolderBrowserController(
         selectionMode = false
         selectionAllowMultiple = false
         selectionSaveMode = false
+        selectionDirectoryMode = false
         selectionSaveFileName = null
         selectionNewFileMimeType = null
         selectionNewFileExtension = null

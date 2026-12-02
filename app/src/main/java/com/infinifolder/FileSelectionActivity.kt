@@ -10,6 +10,7 @@ import android.os.Build
 import com.infinifolder.overlay.FloatingContainerService
 import com.infinifolder.storage.ContainerLinksProvider
 import io.github.gretchycat.infiniselect.FileSelectionContract
+import io.github.gretchycat.infiniselect.StorageAccess
 
 /** Thin exported adapter from libinfiniselect's intent protocol to the existing floating browser. */
 class FileSelectionActivity : Activity() {
@@ -33,7 +34,14 @@ class FileSelectionActivity : Activity() {
                     FileSelectionContract.RESULT_LOADING_PROGRESS,
                     FileSelectionContract.RESULT_LOADING_FAILED -> progressReceiver?.send(resultCode, resultData ?: Bundle())
                     FileSelectionContract.RESULT_SELECTED -> if (saveMode) saveInSelectedDirectory(resultData ?: Bundle())
-                        else deliverSelection(resultData ?: Bundle())
+                        else if (intent.getBooleanExtra(StorageAccess.EXTRA_DIRECTORY_ONLY, false)) {
+                            val directory = resultData?.getString(FileSelectionContract.EXTRA_SAVE_DIRECTORY)
+                            if (directory == null) { setResult(RESULT_CANCELED); finish() }
+                            else deliverSelection(Bundle().apply {
+                                putString(FileSelectionContract.EXTRA_RESULT_URI, directory)
+                                putString(FileSelectionContract.EXTRA_RESULT_MIME, StorageAccess.DIRECTORY_MIME_TYPE)
+                            })
+                        } else deliverSelection(resultData ?: Bundle())
                     FileSelectionContract.RESULT_FALLBACK -> {
                         setResult(RESULT_OK, Intent().putExtra(
                             FileSelectionContract.EXTRA_FALLBACK_TO_SOURCES, true
@@ -65,7 +73,8 @@ class FileSelectionActivity : Activity() {
                 intent.getStringArrayListExtra(FileSelectionContract.EXTRA_FILE_ACTION_IDS))
             .putStringArrayListExtra(FileSelectionContract.EXTRA_FILE_ACTION_LABELS,
                 intent.getStringArrayListExtra(FileSelectionContract.EXTRA_FILE_ACTION_LABELS))
-            .putExtra(FloatingContainerService.EXTRA_SELECTION_SAVE_MODE, saveMode)
+            .putExtra(FloatingContainerService.EXTRA_SELECTION_SAVE_MODE, saveMode || intent.getBooleanExtra(StorageAccess.EXTRA_DIRECTORY_ONLY, false))
+            .putExtra(StorageAccess.EXTRA_DIRECTORY_ONLY, intent.getBooleanExtra(StorageAccess.EXTRA_DIRECTORY_ONLY, false))
             .putExtra(FileSelectionContract.EXTRA_SAVE_FILE_NAME,
                 intent.getStringExtra(FileSelectionContract.EXTRA_SAVE_FILE_NAME))
             .putExtra(FloatingContainerService.EXTRA_ALLOW_MULTIPLE,
@@ -168,7 +177,7 @@ class FileSelectionActivity : Activity() {
                     is com.infinifolder.model.ProviderResult.Unsupported -> error("This location cannot create files")
                 }
                 try {
-                    val input = contentResolver.openInputStream(sourceUri) ?: error("The playlist data could not be opened")
+                    val input = StorageAccess.openRead(this, sourceUri) ?: error("The playlist data could not be opened")
                     val output = when (val opened = provider.openWrite(created.ref)) {
                         is com.infinifolder.model.ProviderResult.Success -> opened.value
                         is com.infinifolder.model.ProviderResult.Failure -> error(opened.message)
@@ -281,6 +290,58 @@ class FileSelectionActivity : Activity() {
         finish()
     }
 
+    /** Return a real grantable Folder document for directory or editable selections. */
+    private fun deliverProviderSelection(sources: List<Uri>, recipient: String, directoryOnly: Boolean, writable: Boolean) {
+        Thread({
+            val result = runCatching {
+                require(sources.isNotEmpty()) { "No location was selected" }
+                val provider = com.infinifolder.storage.StorageRuntime.get(applicationContext).provider
+                val items = sources.map { source ->
+                    val ref = provider.refForUri(source) ?: error("This location is unavailable")
+                    val entry = (provider.stat(ref) as? com.infinifolder.model.ProviderResult.Success)?.value
+                        ?: error("The selected location could not be inspected")
+                    check(!directoryOnly || entry.metadata.isDirectory) { "Choose a directory" }
+                    check(!writable || entry.metadata.canWrite) { "The selected location is read-only" }
+                    val document = StorageDocumentsProvider.reference(this, source)
+                    val access = if (directoryOnly) io.github.gretchycat.infiniselect.DocumentAccess.directoryDocument(
+                        io.github.gretchycat.infiniselect.DocumentAccess.directoryTree(document)) else document
+                    Triple(source, entry, access)
+                }
+                val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or
+                    (if (writable) Intent.FLAG_GRANT_WRITE_URI_PERMISSION else 0) or
+                    (if (directoryOnly) Intent.FLAG_GRANT_PREFIX_URI_PERMISSION else 0)
+                val treeGrants = if (directoryOnly) items.map {
+                    io.github.gretchycat.infiniselect.DocumentAccess.directoryTree(it.third)
+                } else emptyList()
+                (items.map { it.third } + treeGrants).distinct().forEach { grantUriPermission(recipient, it, flags) }
+                fun mime(entry: com.infinifolder.model.ResourceEntry) = if (entry.metadata.isDirectory)
+                    StorageAccess.DIRECTORY_MIME_TYPE else entry.metadata.mimeType.ifBlank { "application/octet-stream" }
+                Intent().setDataAndType(items.first().third, mime(items.first().second)).apply {
+                    addFlags(flags)
+                    clipData = android.content.ClipData.newRawUri(items.first().second.metadata.name, items.first().third).also { clip ->
+                        items.drop(1).forEach { clip.addItem(android.content.ClipData.Item(it.third)) }
+                        treeGrants.forEach { clip.addItem(android.content.ClipData.Item(it)) }
+                    }
+                    putExtra(FileSelectionContract.EXTRA_RESULT_URI, items.first().third.toString())
+                    putExtra(FileSelectionContract.EXTRA_RESULT_AUTHORITATIVE_URI, items.first().first.toString())
+                    putExtra(FileSelectionContract.EXTRA_RESULT_NAME, items.first().second.metadata.name)
+                    putExtra(FileSelectionContract.EXTRA_RESULT_MIME, mime(items.first().second))
+                    putStringArrayListExtra(FileSelectionContract.EXTRA_RESULT_URIS, ArrayList(items.map { it.third.toString() }))
+                    putStringArrayListExtra(FileSelectionContract.EXTRA_RESULT_AUTHORITATIVE_URIS, ArrayList(items.map { it.first.toString() }))
+                    putStringArrayListExtra(FileSelectionContract.EXTRA_RESULT_NAMES, ArrayList(items.map { it.second.metadata.name }))
+                    putStringArrayListExtra(FileSelectionContract.EXTRA_RESULT_MIMES, ArrayList(items.map { mime(it.second) }))
+                }
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                result.fold({ setResult(RESULT_OK, it) }, { error ->
+                    setResult(RESULT_CANCELED, Intent().putExtra(FileSelectionContract.EXTRA_FAILURE_MESSAGE, error.message))
+                })
+                finish()
+            }
+        }, "FolderGrantSelection").start()
+    }
+
     private fun deliverSelection(data: Bundle) {
         if (data.getBoolean(FileSelectionContract.EXTRA_RESULT_IS_NEW_FILE, false)) {
             deliverNewFile(data)
@@ -298,6 +359,13 @@ class FileSelectionActivity : Activity() {
             ?.map(Uri::parse).orEmpty().ifEmpty {
                 listOfNotNull(data.getString(FileSelectionContract.EXTRA_RESULT_URI)?.let(Uri::parse))
             }
+        if (intent.getBooleanExtra(StorageAccess.EXTRA_DIRECTORY_ONLY, false) ||
+            intent.getBooleanExtra(StorageAccess.EXTRA_WRITABLE, false)) {
+            deliverProviderSelection(sources, recipientPackage,
+                intent.getBooleanExtra(StorageAccess.EXTRA_DIRECTORY_ONLY, false),
+                intent.getBooleanExtra(StorageAccess.EXTRA_WRITABLE, false))
+            return
+        }
         val names = data.getStringArrayList(FileSelectionContract.EXTRA_RESULT_NAMES).orEmpty()
             .ifEmpty { listOfNotNull(data.getString(FileSelectionContract.EXTRA_RESULT_NAME)) }
         val mimes = data.getStringArrayList(FileSelectionContract.EXTRA_RESULT_MIMES).orEmpty()

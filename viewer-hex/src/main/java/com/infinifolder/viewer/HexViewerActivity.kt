@@ -695,8 +695,8 @@ class HexViewerActivity : ViewerActivity(), ThemeChangeListener {
             when (index) {
                 0 -> fillRange()
                 1 -> checksums()
-                2 -> startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("application/octet-stream").putExtra(Intent.EXTRA_TITLE, session.name), SAVE_COPY)
+                2 -> startActivityForResult(io.github.gretchycat.infiniselect.StorageAccess.createDocumentIntent(
+                    this, "infinifolder-hex", "Save hex copy", session.name, "application/octet-stream"), SAVE_COPY)
                 3 -> { columns = if (columns == 8) 16 else 8; refreshPage() }
             }
         }.show()

@@ -110,7 +110,7 @@ class TermuxEditActivity : Activity() {
             return
         }
         if (intent.flags and Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION != 0) runCatching {
-            contentResolver.takePersistableUriPermission(uri, intent.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
+            io.github.gretchycat.infiniselect.StorageAccess.retain(this, uri, intent.flags and (Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION))
         }
         Thread {
             val store = ExternalEdits(this)

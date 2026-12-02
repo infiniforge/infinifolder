@@ -24,6 +24,7 @@ if [ -n "$INFINI_TARGET_ABI" ]; then
     set -- "-PtargetAbi=$INFINI_TARGET_ABI" "$@"
 fi
 python3 scripts/fetch-dependencies.py
+python3 libraries/libinfiniselect/scripts/check-client-storage.py .
 if [ -n "${TERMUX_VERSION:-}" ]; then
     ./gradlew :app:assembleDebug :app:testDebugUnitTest :viewer-hex:testDebugUnitTest :storage-engine:testDebugUnitTest "$@"
 else

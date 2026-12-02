@@ -264,3 +264,14 @@ Both apps must be installed for the cross-process workflow. Device acceptance
 includes ordinary file and app link opening, edits through the full Folder
 browser, package install and notification events, storage denial, and service
 reconnection.
+
+New dock presentation files include `directoryIcons="category"`. Exact unmodified
+older stock templates migrate to this default; customized presentation files and
+explicit folder/category choices are preserved. Folder shortcuts in the dock use
+this containing-directory setting and keep the destination's identity when their
+icons are restored from cache.
+
+Dock entries omit shortcut/link badges. The Pin board strip and Pin board
+listing do the same; ordinary file listings retain link badges. Other badges
+(connection, permissions, hidden/deleted state and app counts) keep their
+existing behavior. This changes presentation only, not link files or opening.

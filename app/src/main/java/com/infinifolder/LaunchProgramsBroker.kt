@@ -1130,7 +1130,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
         // cartridge when its standard Sega header is present at offset 256.
         if (extension == "md") {
             return runCatching {
-                app.contentResolver.openInputStream(entry.uri)?.use { input ->
+                io.github.gretchycat.infiniselect.StorageAccess.openRead(app, entry.uri)?.use { input ->
                     var skipped = 0L
                     while (skipped < 256L) {
                         val count = input.skip(256L - skipped)
@@ -2046,8 +2046,9 @@ internal class LaunchProgramsBroker(private val app: Context) {
             "rom", "bin", "iso", "cue", "chd", "m3u",
         )
         private const val DEFAULT_DOCK_LAYOUT =
-            """<folder version="1" layout="horizontal" slotWidthDp="72" dockHeightDp="100" backgroundColor="#FF42243D" backgroundAlpha="0.30" borderColor="#FFBAD8E4" borderAlpha="0.50" borderWidthDp="1" animateMoves="true"/>"""
+            """<folder version="1" layout="horizontal" slotWidthDp="72" dockHeightDp="100" backgroundColor="#FF42243D" backgroundAlpha="0.30" borderColor="#FFBAD8E4" borderAlpha="0.50" borderWidthDp="1" directoryIcons="category" animateMoves="true"/>"""
         private val LEGACY_DOCK_LAYOUTS = listOf(
+            """<folder version="1" layout="horizontal" slotWidthDp="72" dockHeightDp="100" backgroundColor="#FF42243D" backgroundAlpha="0.30" borderColor="#FFBAD8E4" borderAlpha="0.50" borderWidthDp="1" animateMoves="true"/>""",
             """<folder version="1" layout="horizontal" visibleIcons="auto" dockHeightDp="100" backgroundAlpha="0.20" animateMoves="true"/>""",
             """<folder version="1" layout="horizontal" visibleIcons="5" dockHeightDp="78" backgroundAlpha="0.20" animateMoves="true"/>""",
             """<folder version="1" layout="horizontal" visibleIcons="5" backgroundAlpha="0.70"/>""",

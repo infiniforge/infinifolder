@@ -26,6 +26,7 @@ internal object EmbeddedDirectoryLayout {
         val sortKey: String?,
         val sortDescending: Boolean?,
         val directoryIcons: String?,
+        val viewMode: com.infinifolder.BrowserViewMode?,
     )
 
     fun read(
@@ -105,6 +106,11 @@ internal object EmbeddedDirectoryLayout {
             }
             val directoryIcons = parser.getAttributeValue(null, "directoryIcons")
             if (directoryIcons != null && directoryIcons !in setOf("folder", "category")) return null
+            val viewModeText = parser.getAttributeValue(null, "viewMode")
+            val viewMode = viewModeText?.let { text ->
+                com.infinifolder.BrowserViewMode.entries.firstOrNull { it.name.equals(text, ignoreCase = true) }
+            }
+            if (viewModeText != null && viewMode == null) return null
             if (parser.nextTag() != XmlPullParser.END_TAG) return null
             var end = parser.next()
             while (end == XmlPullParser.TEXT && parser.isWhitespace) end = parser.next()
@@ -123,6 +129,7 @@ internal object EmbeddedDirectoryLayout {
                 sortKey,
                 sortDescending,
                 directoryIcons,
+                viewMode,
             )
         }.getOrNull()
     }

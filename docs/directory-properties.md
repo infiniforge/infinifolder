@@ -31,3 +31,25 @@ pin checks and ecosystem/document-link validation passed.
 
 The Android build and host tests do not replace a handset check of opening and
 closing Properties on a restricted directory; no ADB device is connected here.
+
+## Folder configuration
+
+For a single folder, **Folder configuration…** opens a separate editor with:
+
+- **Show categories instead of folders** for its immediate child folders.
+- **Default sorting**: app default, name, size, last used, file type or modified time.
+- **Sort direction**: app default, ascending or descending.
+- **Default display mode**: app default, list, rectangular grid or staggered grid.
+
+Only **Save** writes `.folder.xml`; changing controls, Cancel, Back or dismissing
+the editor makes no changes. Selecting app defaults removes the corresponding
+sort/display overrides. Other metadata attributes are preserved. Disabling
+categories explicitly selects folder artwork, including in Programs. Custom icons
+and covers retain priority; missing category art falls back to folder artwork.
+The settings do not recursively change descendants or the application's defaults.
+
+Full, floating and embedded browsers apply these defaults when opening the folder.
+An already open view refreshes after saving. Read-only settings cannot be saved.
+Unreadable, unsupported, oversized or incomplete metadata/listings are preserved;
+errors stay visible in the editor. Existing-file updates use the shared
+revision-checked replacement and recovery workflow.

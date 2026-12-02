@@ -418,6 +418,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
     private var listingNotice: String? = null
     private var listingError: String? = null
     private var viewMode = BrowserViewMode.GRID
+    private var folderConfigurationSubscription: AutoCloseable? = null
     private val grid: Boolean get() = viewMode.showsIcons
     private var dark = false
     private var sortByName = true
@@ -661,6 +662,12 @@ open class MainActivity : Activity(), DebugDumpObserver {
         lastAppliedTextPrimary = initialTheme.textPrimary
         dark = initialTheme.isDark
         com.infinifolder.theme.ThemeManager.addListener(themeListener)
+        folderConfigurationSubscription = FolderConfiguration.listen { folder ->
+            runOnUiThread {
+                if (!isFinishing && !isDestroyed && ::root.isInitialized && !homeMode && current == folder)
+                    refreshCurrentLocation()
+            }
+        }
         treeVisible = shared.getBoolean("tree_visible", false)
         iconSizeDp = shared.getInt("icon_size_dp", 56).coerceIn(32, 120)
         val runtime = com.infinifolder.storage.StorageRuntime.get(applicationContext)
@@ -5118,6 +5125,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     pinBoard.load(boardLegacy)
                     provider.list(ref)
                 } else provider.list(ref)
+                val presentation = if (result is ProviderResult.Success)
+                    com.infinifolder.overlay.EmbeddedDirectoryLayout.read(result.value, provider::openRead)
+                else null
+                if (result is ProviderResult.Success)
+                    DirectoryIconPresentation.observe(result.value, presentation?.directoryIcons)
                 runOnUiThread {
                     try {
                         if (requestGeneration != loadGeneration || homeMode || current != uri) return@runOnUiThread
@@ -5125,6 +5137,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                             is ProviderResult.Success -> {
                                 val sameListing = renderedFileLocation == uri && entries == result.value
                                 entries = result.value
+                                applyDirectoryDefaults(presentation)
                                 val iconIndex = java.util.concurrent.CompletableFuture<Unit>()
                                 directoryIconIndexReady = iconIndex
                                 listingIsLoading = result.isLoading
@@ -5661,14 +5674,21 @@ open class MainActivity : Activity(), DebugDumpObserver {
     private fun iconTextSizeDp(asGrid: Boolean): Float = if (asGrid) (iconSizeDp * 0.72f) else 28f
     private fun gridColumns(availableWidthDp: Int): Int = FileViewGrid.columns(availableWidthDp, iconSizeDp)
 
-    private fun setBrowserViewMode(mode: BrowserViewMode) {
+    private fun applyDirectoryDefaults(presentation: com.infinifolder.overlay.EmbeddedDirectoryLayout.Presentation? = null) {
+        sortKey = presentation?.sortKey ?: BrowserDefaults.sortKey(this)
+        sortDescending = presentation?.sortDescending ?: BrowserDefaults.sortDescending(this)
+        setBrowserViewMode(presentation?.viewMode ?: BrowserViewMode.fromPreference(
+            shared.getString("view_mode", null), shared.getBoolean("grid", true)), persist = false)
+    }
+
+    private fun setBrowserViewMode(mode: BrowserViewMode, persist: Boolean = true) {
         viewMode = mode
         viewModeButton?.apply {
             text = viewModeGlyph(mode)
             contentDescription = viewModeNextDescription(mode)
             tooltipText = contentDescription
         }
-        if (::shared.isInitialized) {
+        if (persist && ::shared.isInitialized) {
             shared.edit()
                 .putString("view_mode", mode.name)
                 .putBoolean("grid", mode.showsIcons)
@@ -7111,6 +7131,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         val generation = ++homeSourcesGeneration
         accessRequestGeneration++
         homeMode = true
+        applyDirectoryDefaults()
         listingIsLoading = false
         cancelEntryActionLoading()
         updateEntryLoadingFeedback()
@@ -7355,6 +7376,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         loadGeneration++
         accessRequestGeneration++
         homeMode = true
+        applyDirectoryDefaults()
         listingIsLoading = false
         cancelEntryActionLoading()
         updateEntryLoadingFeedback()
@@ -7481,6 +7503,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         loadGeneration++
         accessRequestGeneration++
         homeMode = true
+        applyDirectoryDefaults()
         listingIsLoading = false
         cancelEntryActionLoading()
         updateEntryLoadingFeedback()
@@ -12717,6 +12740,31 @@ open class MainActivity : Activity(), DebugDumpObserver {
             })
         }
 
+        if (isDirectory && !AppsUri.isAppsUri(currentEntry.uri)) {
+            layout.addView(Button(context).apply {
+                text = "Folder configuration…"
+                isAllCaps = false
+                setOnClickListener {
+                    FolderConfigurationEditor.show(
+                        activity = this@MainActivity,
+                        context = dialogContext(),
+                        builder = dialogBuilder(),
+                        folder = currentEntry,
+                        writable = targetFolderUri != null,
+                        provider = provider,
+                        executor = io,
+                    ) { folder, state ->
+                        DirectoryIconPresentation.observe(state.children,
+                            if (state.options.categories) "category" else "folder")
+                        com.infinifolder.ops.StorageMutationEvents.publish(
+                            listOfNotNull(state.file?.uri), listOf(folder.uri))
+                        com.infinifolder.overlay.LauncherFileDrags.notifyHomeChanged()
+                        FolderConfiguration.notifySaved(folder.uri)
+                    }
+                }
+            })
+        }
+
         // If shortcut, show merged Link Information fields (editable when not inside a read-only archive)
         var shortcutTargetUriInput: EditText? = null
         var shortcutTargetPathInput: EditText? = null
@@ -16500,6 +16548,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
         com.infinifolder.ops.OperationFeedback.removeListener(operationCompletionListener)
         com.infinifolder.storage.StorageActivity.removeListener(storageActivityListener)
         com.infinifolder.theme.ThemeManager.removeListener(themeListener)
+        folderConfigurationSubscription?.close()
+        folderConfigurationSubscription = null
         operationUiHandler.removeCallbacks(artworkRefreshRunnable)
         if(::root.isInitialized)resourceIconResolver.close()
         super.onDestroy()

@@ -158,6 +158,7 @@ internal class FolderBrowserController(
 
     private val selectionBreadcrumbsKey = "floating_selector_breadcrumbs_v1"
     private var breadcrumbGeneration = 0L
+    private var defaultViewMode = BrowserViewMode.GRID
     private var viewMode = BrowserViewMode.GRID
     private val iconMode: Boolean get() = viewMode.showsIcons
     private var iconDp = 56
@@ -168,6 +169,7 @@ internal class FolderBrowserController(
         }
     }
     private var registrySubscription: AutoCloseable? = null
+    private var presentationSubscription: AutoCloseable? = null
     private val iconPreferencesListener =
         android.content.SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
             if (
@@ -269,6 +271,11 @@ internal class FolderBrowserController(
             com.infinifolder.preview.IconRegistry.listen(filesDir) {
                 onMain { refreshArtwork.run() }
             }
+        presentationSubscription = com.infinifolder.FolderConfiguration.listen { folder ->
+            onMain {
+                if (windowView != null && current == folder) show(folder, currentDisplayName)
+            }
+        }
         getSharedPreferences("browser", MODE_PRIVATE)
             .registerOnSharedPreferenceChangeListener(iconPreferencesListener)
         ThemeManager.init(applicationContext)
@@ -278,6 +285,7 @@ internal class FolderBrowserController(
                 .getInt("icon_size_dp", defaultIconDp)
                 .coerceIn(32, 120)
         viewMode = savedViewMode()
+        defaultViewMode = viewMode
         windows = getSystemService(WINDOW_SERVICE) as WindowManager
         if (!embedded) {
             ContextCompat.registerReceiver(
@@ -299,6 +307,7 @@ internal class FolderBrowserController(
     }
 
     private fun setViewMode(mode: BrowserViewMode) {
+        defaultViewMode = mode
         viewMode = mode
         updateViewModeToggleLabel()
         getSharedPreferences("floating_window", MODE_PRIVATE)
@@ -335,6 +344,7 @@ internal class FolderBrowserController(
             io.github.gretchycat.infiniselect.FileViewMode.ICON -> BrowserViewMode.GRID
             null -> savedViewMode()
         }
+        defaultViewMode = viewMode
         updateViewModeToggleLabel()
         selectionScanning = false
         selectionMode = intent?.getBooleanExtra(EXTRA_SELECTION_MODE, false) == true
@@ -1329,7 +1339,10 @@ internal class FolderBrowserController(
                                         dockHeightDp = presentation?.dockHeightDp
                                         embeddedBackgroundColor = presentation?.backgroundColor
                                         embeddedBackgroundAlpha = presentation?.backgroundAlpha
-                                        val presentationChanged = directoryPresentation != presentation
+                                        val effectiveViewMode = presentation?.viewMode ?: defaultViewMode
+                                        val presentationChanged = directoryPresentation != presentation || viewMode != effectiveViewMode
+                                        viewMode = effectiveViewMode
+                                        updateViewModeToggleLabel()
                                         val sameListing = keepListing && currentEntries == result.value &&
                                             !presentationChanged && shortcutDisplayNames == shortcutLabels
                                         directoryPresentation = presentation
@@ -3739,6 +3752,7 @@ internal class FolderBrowserController(
         clearLauncherDrag(cancel = true)
         removeWindow()
         registrySubscription?.close()
+        presentationSubscription?.close()
         getSharedPreferences("browser", MODE_PRIVATE)
             .unregisterOnSharedPreferenceChangeListener(iconPreferencesListener)
         if (iconResolverDelegate.isInitialized()) iconResolver.close()

@@ -39,7 +39,7 @@
     },
     "libinfiniui": {
       "url": "https://github.com/infiniforge/libinfiniui.git",
-      "commit": "247f51fcbb513da681d1f5b998eaf171129ee4b9"
+      "commit": "a57a9720609b6fa37477ae0c48414110362f848a"
     },
     "libinfinivault": {
       "url": "https://github.com/infiniforge/libinfinivault.git",

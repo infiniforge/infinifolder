@@ -33,7 +33,8 @@ border.
         borderAlpha="0.50"
         borderWidthDp="1"
         sortBy="name"
-        sortDescending="false"/>
+        sortDescending="false"
+        viewMode="grid"/>
 ```
 
 `backgroundColor` and `borderColor` accept Android color values; their alpha
@@ -41,7 +42,11 @@ component is controlled by the separate opacity property. Opacity values range
 from `0` (transparent) through `1` (opaque); `borderWidthDp` ranges from 0
 through 8 dp. A width or opacity of zero hides the border. `sortBy` accepts
 `name`, `size`, `last_used`, `type`, or `modified`. `sortDescending` accepts
-`true` or `false`. The reverse order means Z–A for names and types, largest first
+`true` or `false`. `viewMode` accepts `list`, `grid` (rectangular), or `staggered`.
+Omitting it uses the app/session display default. These directory overrides apply
+to full, floating and embedded browsers without replacing app-wide preferences.
+The separate **Folder configuration…** editor exposes sort and display defaults;
+only its **Save** button writes the metadata. The reverse order means Z–A for names and types, largest first
 for size, newest first for modified time, and most recently used first for last
 use. Directories remain grouped before files.
 
@@ -51,7 +56,9 @@ malformed or unsupported `.folder.xml` and uses the app defaults.
 
 ## Directory artwork
 
-Set `directoryIcons="category"` in a directory's `.folder.xml` to show its child
+Open **Properties → Folder configuration…**, check **Show categories instead
+of folders**, then press **Save**. You can also set `directoryIcons="category"` in
+a directory's `.folder.xml` to show its child
 directories using raw category images from the selected icon theme:
 
 ```xml

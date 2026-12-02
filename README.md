@@ -25,6 +25,7 @@ An Android file browser with interchangeable storage providers, browsable archiv
 - ZIP/TAR and supported compressed-container writes use staged rebuild/publication. FAT image batches avoid committing each small file separately. Ext2/3/4 images have a guarded native writer with internal moves and ext3/4 journal support; see [scope and validation](docs/ext-image-writes.md). Other formats have explicit read-only/subset limits.
 - FAT deleted-file copy-out and partial recovery with uncertainty reports; current-folder disk usage graph with animated folder navigation and live scan totals.
 - Shared 200 MiB disk cache, LRU eviction before capacity prompts, separate individual-file limit and six-hour idle expiry. Unfinished editor work is protected outside disposable cache.
+- Folder Properties opens a separate **Folder configuration…** editor for category icons, default sorting and list/rectangular/staggered layouts. Only **Save** writes the per-directory `.folder.xml`; other settings are preserved.
 - Light/dark/system themes, configurable icons, previews and hidden-file display. Toolbar activity light: green reads, dim green load waits, red file work, amber verification. Tap for operation details.
 
 Five applications currently have standalone builds: [Infinifolder](https://github.com/infiniforge/infinifolder),

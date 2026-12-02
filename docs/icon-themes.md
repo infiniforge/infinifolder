@@ -13,10 +13,12 @@ included by libinfiniui as a Git submodule. The UI library build packages its
 tracked artwork and metadata directly; InfiniFolder does not keep a separate
 copy. The additional place/category artwork and aliases live in the canonical
 repository's `icon/place-category-artwork/` directory and are composed into the APK theme during this
-same packaging step. Directory aliases use half-opacity art over the folder;
-category icons use the raw SVG. The build writes scaled overlay intermediates to
+same packaging step. Directory aliases use marks at 60% total size (including the white outline),
+with 85% artwork alpha and independent 50% outline alpha. Category icons use
+the matching source at full size and full artwork alpha, with a 50%-alpha white
+outline and no backing or label. The build writes scaled overlay intermediates to
 `libraries/libinfiniui/ui-android/build/generated/default-icon-theme/generated-overlays/`.
-Matching emulator ROM suffixes use a reduced architecture stamp over their
+Matching emulator ROM suffixes use a 75%-size, white-outlined architecture stamp over their
 binary or disk base. The `corporate/` variants are
 used for directory aliases and `corporate alternates/` for category/release
 aliases. Missing CSV artwork is logged while existing theme fallbacks remain.
@@ -24,9 +26,10 @@ Other freedesktop themes are not preloaded into the APK.
 Its source is a Freeicon SVG/CSV
 bundle; the app-ready archive follows the
 [freedesktop.org icon theme layout](https://specifications.freedesktop.org/icon-theme/latest/),
-with `index.theme`, a scalable directory and logical icon names. The 790 source
-SVGs produce 3,352 logical names for extensions, MIME types, directory variants,
-URI schemes and generic fallbacks. Source SVG bytes are copied, not regenerated.
+with `index.theme`, a scalable directory and logical icon names. The package includes logical names for extensions, MIME types, directory variants,
+URI schemes and generic fallbacks. Original directory aliases and new folder/place
+aliases are composed directly from the current CSV artwork and base SVGs; stale
+pre-generated directory drawings are not used for these compositions.
 
 With no stored theme preference, the app selects this default. Existing named selections and
 MIME/URI/per-file overrides are retained. Existing installations using the old
@@ -43,7 +46,9 @@ The existing extraction and SVG renderer are reused. One dedicated worker stages
 the asset archive into versioned app-private storage, then publishes it by rename.
 Icon requests can cancel their wait without cancelling shared setup. No extraction
 runs on the UI thread, and setup failure logs an error and allows normal fallback.
-The existing memory and disk render caches include the bundle revision. Artwork
+The existing memory and disk render caches include the bundle revision. The
+generated revision is a runtime getter rather than an inlined Kotlin constant, so
+artwork-only incremental builds cannot retain an older extraction/cache key. Artwork
 remains available locally across restarts; no remote theme retrieval is needed.
 Cancelled requests and requests finishing after a theme/registry change do not
 publish their fallback/old artwork into the current listing cache.
@@ -124,3 +129,25 @@ Listing refreshes rebuild card artwork callbacks even when entries are unchanged
 each load advances the request generation, so retaining old callbacks would leave
 the initial fallback visible. Scroll position and authoritative bitmap caches are
 preserved while the new callbacks bind to the current generation.
+
+The theme compositor tightly fits bases to square surfaces without added
+borders. Folder fronts and binary monitor bodies use explicit center anchors:
+transparent space below the folder balances its tab, and space above the monitor
+balances its stand. Other base spacing comes only from aspect-ratio letterboxing.
+Folder overlays use 60% of the canvas including the outline, leaving about 3 px
+inside the front at 128 px; file overlays remain at 75%. Base, overlay and category
+outputs are grouped under generated-bases, generated-overlays and
+generated-categories. The shared floppy base depicts a 3½-inch disk with a small
+infinity mark on its label. Source crop maintenance and the exact composition
+rules are documented in the theme repository's `icon/PIPELINE.md`; normal Android
+builds still need only Python for theme packaging. Bottom labels share geometry
+with the generated runtime fallback metadata.
+
+Folder/place and category artwork now share one CSV catalog and generation path.
+The old folder-overlay SVGs live directly in `place-category-artwork/`; colliding
+names have explicit outline variants. The first available CSV source wins an
+alias, including fallback rows for unfinished proposals. Every source retains an
+explicit artwork alias. Corporate place/category variants remain the sole source
+exception. New artwork is reviewed twelve icons at a time under `drafts/`, which
+the packager never searches. Accessibility, System and Other are described
+proposals in the catalog; existing Android category aliases are reused.

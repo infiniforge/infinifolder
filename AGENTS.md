@@ -41,3 +41,7 @@ Complete file browsing stays in FolderBrowserController and Folder's views.
 Floating and embedded hosts reuse that same implementation. InfiniSelect is only
 the public surface/command/result gateway; never rebuild the file viewer,
 breadcrumb trail or directory navigation in clients or in the selector library.
+
+Use the pinned libinfinibug public API for debug buttons, screenshots, report notes
+and export; see docs/debug-actions.md and libraries/libinfinibug/docs/integration.md.
+Do not add separate debug sharing, pickers, capture or GitHub authorization code.

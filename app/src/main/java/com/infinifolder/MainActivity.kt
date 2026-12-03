@@ -10853,10 +10853,12 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 },
                 action("Disk cache…") { com.infinifolder.viewer.DiskCacheSettings.show(this) },
                 action("Unfinished external edits…") { startActivity(Intent(this, com.infinifolder.viewer.ExternalEditActivity::class.java)) },
-                action("Recover interrupted saves…") { startActivity(Intent(this, com.infinifolder.viewer.SaveRecoveryActivity::class.java)) },
-                action("Debug dump settings…") { startActivity(Intent(this, com.infinifolder.viewer.DiagnosticsActivity::class.java)) }
-            ) + if (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE != 0)
-                listOf(action("Offload debug information") { DebugTools.offload(this) }) else emptyList())
+                action("Recover interrupted saves…") { startActivity(Intent(this, com.infinifolder.viewer.SaveRecoveryActivity::class.java)) }
+            ) + if (org.infiniforge.bug.InfiniBug.enabled(this))
+                listOf(
+                    action("Debug dump settings…") { org.infiniforge.bug.InfiniBug.chooseDirectory(this) },
+                    action("Offload debug information") { DebugTools.offload(this) }
+                ) else emptyList())
         )
     }
 
@@ -13534,7 +13536,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             operation == null || StorageActionPolicy.action(operation, entry.metadata, capabilities).mayAttempt
         }.toMutableList()
         allowedFileOps.add("Add to home screen")
-        if (entry.metadata.isDirectory && !isApp && !isCategory && canPaste) allowedFileOps.add("Use as debug dump folder")
+        if (org.infiniforge.bug.InfiniBug.enabled(this) && entry.metadata.isDirectory && !isApp && !isCategory && canPaste) allowedFileOps.add("Use as debug dump folder")
         val linkedConnection = shortcut?.let { info ->
             runCatching { Uri.parse(info.targetUri) }.getOrNull()?.let { target ->
                 ContainerUris.candidates(target, savedConnections()).singleOrNull()
@@ -13653,9 +13655,15 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 "Open in hex viewer" -> openHexEditor(entry)
                 "Open" -> if (entry.metadata.isDirectory) navigate(entry.uri, displayName = entry.metadata.name) else open(entry)
                 "Use as debug dump folder" -> {
-                    com.infinifolder.storage.DebugDumpDestination.set(this, entry.ref)
-                    com.infinifolder.viewer.DebugTools.onActivityResumed(this)
-                    Toast.makeText(this, "Debug dumps will be written to this folder", Toast.LENGTH_LONG).show()
+                    runCatching {
+                        org.infiniforge.bug.InfiniBug.setDirectory(this, StorageDocumentsProvider.reference(this, entry.uri))
+                        com.infinifolder.storage.DebugDumpDestination.set(this, entry.ref)
+                        com.infinifolder.viewer.DebugTools.onActivityResumed(this)
+                    }.onSuccess {
+                        Toast.makeText(this, "Debug dumps will be written to this folder", Toast.LENGTH_LONG).show()
+                    }.onFailure {
+                        Toast.makeText(this, "Could not set debug dump folder: ${it.message}", Toast.LENGTH_LONG).show()
+                    }
                 }
                 "Select" -> {
                     selectionMode = true

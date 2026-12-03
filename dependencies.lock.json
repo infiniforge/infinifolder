@@ -39,7 +39,7 @@
     },
     "libinfiniui": {
       "url": "https://github.com/infiniforge/libinfiniui.git",
-      "commit": "03ce0fd8598c2c0fbe6f512957940f9a9bb2e0b4"
+      "commit": "c01ed14c6a858301ae3ef5de000145fc70f44e0e"
     },
     "libinfinivault": {
       "url": "https://github.com/infiniforge/libinfinivault.git",
@@ -48,6 +48,10 @@
     "libinfinivideo": {
       "url": "https://github.com/infiniforge/libinfinivideo.git",
       "commit": "994ca6eedb9fc1f14a133eca36b2c1f6fbdbdbe2"
+    },
+    "libinfinibug": {
+      "url": "https://github.com/infiniforge/libinfinibug.git",
+      "commit": "fd9e711a6cbe2d9a5681d3dc227ca1dbbadb0859"
     }
   }
 }

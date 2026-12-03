@@ -35,3 +35,5 @@ includeBuild(dependencyRoot.resolve("libinfinivideo"))
 includeBuild(dependencyRoot.resolve("libinfinemesh"))
 includeBuild(dependencyRoot.resolve("libinfiniui"))
 include(":app", ":storage-engine", ":viewer-hex")
+
+includeBuild("libraries/libinfinibug")

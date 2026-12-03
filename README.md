@@ -28,16 +28,11 @@ An Android file browser with interchangeable storage providers, browsable archiv
 - Folder Properties opens a separate **Folder configuration…** editor for category icons, default sorting and list/rectangular/staggered layouts. Only **Save** writes the per-directory `.folder.xml`; other settings are preserved.
 - Light/dark/system themes, configurable icons, previews and hidden-file display. Toolbar activity light: green reads, dim green load waits, red file work, amber verification. Tap for operation details.
 
-Five applications currently have standalone builds: [Infinifolder](https://github.com/infiniforge/infinifolder),
-[Infinimedia](https://github.com/infiniforge/infinimedia),
-[InfiniScribe](https://github.com/infiniforge/infiniscribe),
-[InfiniMesh](https://github.com/infiniforge/infinimesh), and
-[Infinikey](https://github.com/infiniforge/infinikey-ime). Canvas, Wave, Track,
-Launch and Play are planned placeholders. Each app owns its documentation; the
-[Folder documentation index](docs/README.md) links to companion guides. This
-repository fetches library dependencies only. The
-[architecture audit](docs/architecture-audit.md) retains suite-wide historical
-verification evidence.
+Applications maintain their own standalone builds and documentation. The
+[ecosystem map](docs/ECOSYSTEM.md) records implemented and planned components,
+including the independent viewer/editor, launcher and emulator projects. This
+repository fetches libraries only; companion apps are never Gradle dependencies.
+The [architecture audit](docs/architecture-audit.md) retains historical verification.
 
 ## Standalone build
 
@@ -159,3 +154,5 @@ last delivered byte and positional reads retry the same range, with bounded
 attempts and file size/mtime checks. Writes remain unreplayed. See [the selector
 storage boundary](docs/libinfiniselect.md#container-relay-0115) and
 [executed validation](docs/storage-validation.md#selected-archives-and-sftp-read-recovery-0115).
+
+Debug builds share [standard screenshot/log export actions](docs/debug-actions.md).

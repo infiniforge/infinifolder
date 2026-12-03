@@ -8,6 +8,7 @@ val targetAbiFilters = providers.gradleProperty("targetAbi").orNull
     ?.split(',')?.map(String::trim)?.filter(String::isNotEmpty)
 
 dependencies {
+    implementation("org.infiniforge.libinfinibug:bug-android:0.1.0")
     // Audio playback and document/text viewing belong to their separate
     // InfiniMedia and InfiniScribe applications. Keep only the viewer modules
     // that InfiniFolder hosts itself. Images use the optional shared UI module.
@@ -45,8 +46,8 @@ android {
         applicationId = "com.infinifolder"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.1.15"
+        versionCode = 17
+        versionName = "0.1.16"
         testInstrumentationRunner = "com.infinifolder.IconRepairInstrumentation"
         targetAbiFilters?.let { filters -> ndk { abiFilters.addAll(filters) } }
     }

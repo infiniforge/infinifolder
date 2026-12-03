@@ -43,3 +43,6 @@ url = https://github.com/infiniforge/libinfinimeta.git
 [submodule "libraries/libinfinemesh"]
 	path = libraries/libinfinemesh
 	url = https://github.com/infiniforge/libinfinemesh.git
+[submodule "libraries/libinfinibug"]
+	path = libraries/libinfinibug
+	url = https://github.com/infiniforge/libinfinibug.git

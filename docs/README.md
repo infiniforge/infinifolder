@@ -42,3 +42,5 @@ standalone build instructions.
 - [File selection and storage gateway](storage-gateway.md).
 
 Selected-container listing and shared SFTP recovery are documented in [the selector boundary](libinfiniselect.md#container-relay-0115).
+
+- [Shared debug actions](debug-actions.md): supplied button, long-press destination and report export.

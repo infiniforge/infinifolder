@@ -153,3 +153,9 @@ Audio identity/default follow-up: inconclusive audio probes now keep their exten
 Version 0.1.14 repairs native archive initialization, browsing of known wrappers
 without a recognized signature and 7z entries lacking optional timestamps. See
 [archive regression coverage and remaining device checks](docs/rar-arj-and-integrity.md#archive-browsing-repair-2026-12-02).
+
+SFTP reads now reconnect after transport loss: sequential reads resume at the
+last delivered byte and positional reads retry the same range, with bounded
+attempts and file size/mtime checks. Writes remain unreplayed. See [the selector
+storage boundary](docs/libinfiniselect.md#container-relay-0115) and
+[executed validation](docs/storage-validation.md#selected-archives-and-sftp-read-recovery-0115).

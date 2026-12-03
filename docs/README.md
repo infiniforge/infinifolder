@@ -40,3 +40,5 @@ standalone build instructions.
 - [InfiniForge ecosystem map](ECOSYSTEM.md) — generated overview; synchronized from the organization manifest.
 
 - [File selection and storage gateway](storage-gateway.md).
+
+Selected-container listing and shared SFTP recovery are documented in [the selector boundary](libinfiniselect.md#container-relay-0115).

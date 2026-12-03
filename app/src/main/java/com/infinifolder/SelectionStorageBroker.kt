@@ -76,9 +76,17 @@ internal class SelectionStorageBroker(private val app: Context) {
                 val source =
                     StorageDocumentsProvider.resolveReference(app, directory)
                         ?: throw FileNotFoundException("Storage location unavailable")
-                val ref =
+                var ref =
                     runtime.provider.refForUri(source)
                         ?: throw FileNotFoundException("Storage source unavailable")
+                // A selected archive is browsable through the same public listing call.
+                // Keep archive URI construction and parsing inside the storage owner.
+                val metadata = (runtime.provider.stat(ref) as? ProviderResult.Success)?.value?.metadata
+                if (metadata != null && !metadata.isDirectory && ArchiveFormats.isArchive(metadata.name, metadata.mimeType)) {
+                    require(!metadata.isSymbolicLink) { "Cannot browse a symbolic-link container" }
+                    ref = runtime.provider.refForUri(ArchiveUri.toArchiveUri(source))
+                        ?: throw FileNotFoundException("Container browsing unavailable")
+                }
                 val result = runtime.provider.list(ref)
                 if (result is ProviderResult.Success) {
                     loading = result.isLoading
@@ -117,6 +125,9 @@ internal class SelectionStorageBroker(private val app: Context) {
                         meta.isDirectory || archive,
                         meta.sizeBytes,
                         meta.modifiedAtMillis ?: 0L,
+                        meta.isSymbolicLink,
+                        meta.readError,
+                        if (archive) entry.uri.toString() else null,
                     )
                     .toJson()
             val bytes = row.toString().toByteArray(Charsets.UTF_8).size

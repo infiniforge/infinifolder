@@ -146,3 +146,26 @@ descriptor flags with the read-access bit disabled. Full device acceptance remai
 - Runtime checks across UIDs, Android URI grants, Folder-present/absent
   fallback, and live SFTP/archive/filesystem-image access remain unverified on
   a device. Compilation and JVM playlist tests do not establish those behaviors.
+
+## Selected archives and SFTP read recovery (0.1.15)
+
+The standalone app wrapper passed with 103 application tests, 16 hex-viewer
+tests, 91 storage-engine tests and 131 Store tests. The two opt-in SFTP integration
+cases skip in the ordinary app build. Separately, the Store checkout's complete
+131-test suite passed with the generated local SSH fixture enabled; only the
+unrelated legacy real-server test skipped. Forced TCP drops and blackholed
+connections verified exact stream/range resumption, bounded inactivity recovery,
+new SSH sessions and rejection of changed files. Fixtures contain generated keys
+and synthetic bytes; no personal server, media or credentials are used.
+
+The signed 0.1.15/code 16 APK includes the new read-resume backend. Android ART's
+packaged relay-permission check passed for the actual manifest and protected token
+paths; it does not execute a cross-UID read. The speculative browser lifetime
+service was removed after the user identified SFTP disconnection as the problem.
+No third-party source edits are part of these changes.
+
+The selector's existing directory relay accepts selected archive files and keeps
+opaque file identities separate from browsable container identities. Play 0.5.6
+passed its generated archive/CD Android ART probes through that contract. Real
+cross-app archive navigation, the user's SFTP server and device UI acceptance
+still need confirmation after installing both updates.

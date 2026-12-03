@@ -179,3 +179,21 @@ browsable. Verification runs off the UI thread and discards stale results.
 The same selection authority also supplies the caller-scoped
 [Programs provider contract](launch-programs.md) and embeds Folder's browser
 for InfiniLaunch. Programs operates on ordinary links in shared storage.
+
+## Container relay (0.1.15)
+
+The existing `FolderStorage.list` call accepts a selected archive file URI as well
+as a directory URI. The broker uses Vault's existing archive provider internally
+to enter it; clients never construct archive URIs or instantiate archive readers.
+Optional listing `symbolicLink`/`readError` fields preserve provider metadata.
+Browsable rows retain their original file identity in `fileUri`, so media
+clients can read CUE/ISO/image bytes while other clients enter their container.
+Returned leaf URIs resolve through the existing grant-aware source API.
+
+The same gateway now inherits Store's read recovery for dropped SFTP connections:
+streams resume at their delivered byte offset and positional readers repeat a
+failed range after reconnect. Size/mtime validation rejects changed sources;
+cancellation and known semantic failures remain explicit, and writes are not
+replayed. The backend respects the configured inactivity timeout and reports
+RECONNECTING activity. See the library's [recovery contract and loopback
+fixture](https://github.com/infiniforge/libinfinistore/blob/main/docs/sftp-recovery.md).

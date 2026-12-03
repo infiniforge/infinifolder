@@ -87,3 +87,5 @@ Directory Properties handles failed, incomplete and permission-denied recursive
 size/count scans without closing the app. It marks totals unavailable, displays
 the provider reason, and retains the other metadata. Closing the dialog cancels
 background scanning. See [directory Properties validation](directory-properties.md).
+
+Version 0.1.15 accepts selected archive URIs through the existing directory relay and inherits shared SFTP read reconnection/resumption; see [the selector boundary](libinfiniselect.md#container-relay-0115).

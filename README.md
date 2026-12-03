@@ -149,3 +149,7 @@ Current follow-up: independent Folder verification passed 146 app/native tests a
 Current thumbnail/navigation follow-up: ORA, KRA, large SVGZ and PostScript/EPS identities retain content thumbnails; the image viewer follows displayed icon order. Folder passed 150 tests, and the Android probe rendered the four original test formats. [Corrections and verification](docs/thumbnail-order.md).
 
 Audio identity/default follow-up: inconclusive audio probes now keep their extension identity, and installed Infinimedia receives local defaults for registered audio and playlist formats without requiring filter discovery. The [audio identity and association report](docs/audio-identity-defaults.md) records current test/build results and device limits.
+
+Version 0.1.14 repairs native archive initialization, browsing of known wrappers
+without a recognized signature and 7z entries lacking optional timestamps. See
+[archive regression coverage and remaining device checks](docs/rar-arj-and-integrity.md#archive-browsing-repair-2026-12-02).

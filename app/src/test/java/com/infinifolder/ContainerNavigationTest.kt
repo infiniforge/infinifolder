@@ -34,6 +34,15 @@ class ContainerNavigationTest {
     }
 
     @Test
+    fun knownArchiveWithUnknownWrapperMustPassItsActualReader() {
+        var parsed=false
+        assertTrue(ContainerNavigation.verifyContent(false,{null},{parsed=true},archiveCandidate=true))
+        assertTrue(parsed)
+        assertFalse(ContainerNavigation.verifyContent(false,{null},{throw IOException("Invalid archive")},archiveCandidate=true))
+        assertFalse(ContainerNavigation.verifyContent(false,{null},{fail("Unknown source must not be probed")},archiveCandidate=false))
+    }
+
+    @Test
     fun imageExtensionStillRequiresARealFilesystem() {
         assertFalse(
             ContainerNavigation.verifyContent(

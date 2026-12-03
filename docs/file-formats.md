@@ -24,3 +24,9 @@
 The app does not currently write metadata sidecars. File names and provider metadata are displayed as text and are not executed as commands.
 
 Current status and limitations: [project status](project-status.md). The legacy staging-ledger schema is not the current external-edit workflow; dedicated durable sessions now handle that workflow.
+
+Archive navigation now validates recognized archive filenames through the actual
+parser when byte identification cannot recognize the compression wrapper. The
+7z reader accepts missing optional timestamps, and the RAR/ARJ/CAB binding uses
+explicit native initialization. See [regression scope and Android native-test
+limits](rar-arj-and-integrity.md#archive-browsing-repair-2026-12-02).

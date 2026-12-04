@@ -25,3 +25,15 @@ The folder context action “Use as debug dump folder” records the destination
 through InfiniBug.setDirectory using Folder’s own stable document reference.
 It updates the same setting as the supplied button’s long-press chooser, without
 another selection prompt. These context/settings actions are debug-only.
+
+Writable directory results and durable access are validated by InfiniSelect inside
+libinfinibug, including provider ownership and directory-create capabilities.
+Do not add app-owned grant-flag checks or alternative pickers. Provider checks run
+on the library worker; actual grants and exported files still need device acceptance.
+
+2026-12-03: Folder 0.1.17/code 18 passed its normal standalone build with 210
+app/hex/storage JVM tests (103/16/91). The APK includes the fixed selector decoder
+and directory-result API; the test-only provider is excluded. Shared reporter
+sample debug/release package checks passed. Actual directory selection and export
+still require device acceptance; reselect the destination to replace an old
+read-only grant.

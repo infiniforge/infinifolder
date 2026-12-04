@@ -37,3 +37,6 @@ and directory-result API; the test-only provider is excluded. Shared reporter
 sample debug/release package checks passed. Actual directory selection and export
 still require device acceptance; reselect the destination to replace an old
 read-only grant.
+
+The pinned InfiniSelect also closes hidden embedded browser sessions and reconnects
+on visibility restoration, avoiding cached-client accessibility Binder traffic.

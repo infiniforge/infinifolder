@@ -31,7 +31,7 @@
     },
     "libinfinistore": {
       "url": "https://github.com/infiniforge/libinfinistore.git",
-      "commit": "61874c5b1239c9f80082e596012687d18be2df8b"
+      "commit": "1cc8dc4a6ba0cbec024f1713da022dd08c30b2b1"
     },
     "libinfinistream": {
       "url": "https://github.com/infiniforge/libinfinistream.git",

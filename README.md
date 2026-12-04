@@ -156,3 +156,7 @@ storage boundary](docs/libinfiniselect.md#container-relay-0115) and
 [executed validation](docs/storage-validation.md#selected-archives-and-sftp-read-recovery-0115).
 
 Debug builds share [standard screenshot/log export actions](docs/debug-actions.md).
+
+Version 0.1.18 pins Store's [remote connection keep-alives](docs/network-keepalive.md)
+for SFTP, idle FTP/FTPS, SMB share access and WebDAV. Companion apps receive
+this behavior through the installed Folder service and InfiniSelect.

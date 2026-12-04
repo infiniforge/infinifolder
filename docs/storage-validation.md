@@ -169,3 +169,20 @@ opaque file identities separate from browsable container identities. Play 0.5.6
 passed its generated archive/CD Android ART probes through that contract. Real
 cross-app archive navigation, the user's SFTP server and device UI acceptance
 still need confirmation after installing both updates.
+
+
+## Remote keep-alives (0.1.18)
+
+On 2026-12-04 the complete documented `./build.sh --max-workers=1 --console=plain
+--no-daemon -Pkotlin.compiler.execution.strategy=in-process` passed with 103 app,
+16 hex-viewer and 91 storage-engine tests. The APK declares 0.1.18/code 19 and
+pins Store `1cc8dc4`. Separately, Store's standalone test/assemble run passed
+137 tests with zero failures and one unrelated opt-in case skipped. Its real
+loopback SSH idle/reconnect test and generated FTP control-server tests ran.
+
+The tests establish periodic idle SSH traffic, FTP NOOPs with command-lock
+serialization, dedicated transfer isolation, scheduler replacement/cancellation,
+byte-exact SFTP reconnect/resume and unchanged sources. Native backend APIs are
+used without editing third-party libraries. Real SMB/WebDAV/FTPS server policy,
+Android suspension and cross-app remote reads remain device/server acceptance;
+see [connection policy and limits](network-keepalive.md).

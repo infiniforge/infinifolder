@@ -13,6 +13,7 @@ format handling, and integration boundaries.
 - [libinfiniselect storage boundary](libinfiniselect.md)
 - [InfiniLaunch Programs provider](launch-programs.md)
 - [Storage validation and device acceptance](storage-validation.md)
+- [Remote keep-alive policy and protocol limits](network-keepalive.md)
 - [Directory Properties, category artwork and scan validation](directory-properties.md)
 - [Navigation, browser view modes, menus, selection and disk usage](navigation-menus-disk-usage.md)
 - [Recursive file search](search.md)

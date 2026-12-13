@@ -4,8 +4,9 @@ This page covers only the Infinifolder checkout. Each companion application owns
 its build instructions in its own repository: [Infinimedia](https://github.com/infiniforge/infinimedia/blob/main/README.md),
 [Infiniscribe](https://github.com/infiniforge/infiniscribe/blob/main/README.md), and
 [Infinikey](https://github.com/infiniforge/infinikey-ime/blob/main/README.md).
-Infinikey has no Infiniforge storage-library dependency. The other two current
-clients use `libinfiniselect` and may use Infinifolder's provider at runtime.
+All nine buildable suite apps, including Infinikey, use pinned `libinfiniselect`
+for file/storage workflows. Canvas, Wave, Mesh, Launch and Play each have their
+own README and standalone build; none is included as a Folder Gradle project.
 
 ## Toolchain
 

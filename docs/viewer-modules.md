@@ -9,11 +9,18 @@ content URIs, and grants rather than Folder source or private files.
 | --- | --- | --- |
 | [Infinimedia](https://github.com/infiniforge/infinimedia) | Audio/video player, queues, playlists, visualizations, casting, and player themes | Uses `libinfiniselect`; local/SAF access works without Folder |
 | [Infiniscribe](https://github.com/infiniforge/infiniscribe) | Text/document/ebook/font viewers and supported editing | Uses `libinfiniselect`; local/SAF access works without Folder |
-| [Infinikey](https://github.com/infiniforge/infinikey-ime) | Android keyboard, layouts, and input settings | Shares branding only; no `libinfiniselect` or Folder backend dependency; owns a separate SAF DocumentsProvider |
+| [Infinikey](https://github.com/infiniforge/infinikey-ime) | Android keyboard, layouts, input settings and owned-document provider | Uses `libinfiniselect` for file actions; its DocumentsProvider publishes only IME-owned data |
+| [InfiniCanvas](https://github.com/infiniforge/infinicanvas) | Raster/layer/palette/animation editing | Uses `libinfiniselect`; reusable codecs stay in Canvas |
+| [InfiniWave](https://github.com/infiniforge/infiniwave) | Multitrack audio editing and synthesis profiles | Uses `libinfiniselect`; Sound/Synth own processing |
+| [InfiniMesh](https://github.com/infiniforge/infinimesh) | Read-only STL and G-code viewing | Uses `libinfiniselect`; mesh parsing/rendering stay in Mesh library |
+| [InfiniLaunch](https://github.com/infiniforge/infinilaunch) | Android Home, Programs, dock and workspaces | Uses Folder public capabilities through `libinfiniselect`, with explicit unavailable states |
+| [InfiniPlay](https://github.com/infiniforge/infiniplay) | Bundled in-process emulation, controllers, imports and saves | Uses `libinfiniselect` for browsing and archive entry access; emulator working files stay private |
 
-InfiniCanvas, InfiniWave, InfiniTrack, InfiniLaunch, and InfiniPlay are planned
-placeholders. Their integration contracts are future work; none is an existing
-runtime or build dependency.
+InfiniTrack, InfiniSkin and InfiniStep remain documentation-only plans. The
+implemented companion apps above are independent runtime integrations, never
+Folder Gradle dependencies. A local/SAF fallback belongs exclusively to
+libinfiniselect when Folder is absent; an installed-Folder error is not a reason
+for an application to launch its own picker.
 
 ## URI and grant boundary
 

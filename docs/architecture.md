@@ -3,7 +3,7 @@
 Infinifolder is an independent Android file manager and storage provider. It owns
 its app UI, storage credentials, backend routing, file operations, and installed
 provider service. It builds from this checkout and its pinned library closure;
-Media, Scribe, Infinikey, and the planned apps are not Gradle dependencies.
+No companion application is a Gradle dependency; source libraries are pinned independently.
 
 ## App modules and libraries
 
@@ -35,12 +35,13 @@ directory identity and enumerate supported media without Folder constructing a
 playlist. Infinifolder remains the owner of remote/container schemes, credentials,
 and backend implementation.
 
-Current `libinfiniselect` application consumers are Infinifolder, Infinimedia,
-and Infiniscribe. Media and Scribe also retain local-file and Android SAF
-workflows when Infinifolder is absent. Infinikey shares the suite branding only:
-it has no `libinfiniselect` dependency and its own DocumentsProvider exposes
-Infinikey-owned layout/theme files. The planned Canvas, Wave, Track, Launch, and
-Play directories do not yet implement storage clients.
+All nine buildable applications use `libinfiniselect`: Folder, Media, Scribe,
+Infinikey, Canvas, Wave, Mesh, Launch and Play. The library owns selection,
+source resolution, URI grants and save destinations, with SAF fallback only when
+Folder is absent. Infinikey also publishes its app-owned layout/theme/model
+DocumentsProvider; this server contract does not replace its selector client.
+Launch uses Folder capabilities for Programs, dock and workspace directories and
+reports unavailable features explicitly. Track, Skin and Step remain planned.
 
 ## Shared app data
 
@@ -142,6 +143,9 @@ explicit close, host Binder death and provider connection lifetime. There is no
 overlay permission for embedded content. The floating service preserves its
 existing overlay permission and window lifecycle. Hosted long-press menus stay
 within the same Folder surface, avoiding an unrelated external popup window.
+Touch targeting and menu placement use root-local view-tree coordinates; selection
+holds retain their touch-down entry and suppress replaced cards. See
+[embedded long presses and background access](embedded-browser-background.md).
 See the pinned selector's [gateway API](../libraries/libinfiniselect/docs/embedded-browser.md).
 
 Folder owns the opaque route/scroll snapshot used when Android re-creates the
@@ -149,9 +153,9 @@ surface after a game or background transition. The gateway carries that Bundle
 without parsing it; Folder reuses SelectionBreadcrumbState validation and its
 existing scroll restoration. Explicit open requests reset the prior snapshot.
 
-Validation: the standalone Folder build passes all 174 app/storage/hex JVM tests;
-the selector AAR, its 19 JVM tests and its Android test APK build separately.
-Play's build, 42 portable checks and thirteen native-core probes pass. APK
-signatures verify. EmbeddedBrowserDeviceTest is compiled but not executed because
-no ADB device is attached. Cross-app rendering/input and lifecycle acceptance
-remain pending on Android 11+ hardware with both updated APKs installed.
+Current Folder build and Android view-tree regression results are recorded in
+[embedded browser and background access](embedded-browser-background.md).
+The selector's EmbeddedBrowserDeviceTest was previously compiled but not executed
+because no ADB device was attached. Cross-app rendering/input and lifecycle
+acceptance remain pending on Android 11+ hardware with updated APKs installed;
+Play records its own build and native-core validation in its repository.

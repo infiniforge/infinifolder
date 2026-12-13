@@ -19,6 +19,8 @@ class PullToRefreshScrollView(context: Context) : ScrollView(context) {
     var onGridLongPress: (() -> Unit)? = null
     /** Optional item hit test/action; unclaimed holds use onGridLongPress. */
     var onGridLongPressAt: ((MotionEvent) -> Boolean)? = null
+    /** Capture the item identity before asynchronous listing updates can replace cards. */
+    var onGridTouchDown: ((MotionEvent) -> Unit)? = null
     private var gridLongPressHandled = false
     private val gridHoldDetector = GestureDetector(context, object : GestureDetector.SimpleOnGestureListener() {
         override fun onDown(event: MotionEvent) = true
@@ -124,7 +126,10 @@ class PullToRefreshScrollView(context: Context) : ScrollView(context) {
 
     override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
         if (ev.actionMasked == MotionEvent.ACTION_DOWN) interceptionLogged = false
-        if (ev.actionMasked == MotionEvent.ACTION_DOWN) gridLongPressHandled = false
+        if (ev.actionMasked == MotionEvent.ACTION_DOWN) {
+            gridLongPressHandled = false
+            onGridTouchDown?.invoke(ev)
+        }
         if (onGridLongPress != null || onGridLongPressAt != null) {
             if (ev.pointerCount > 1) {
                 val cancel = MotionEvent.obtain(ev).apply { action = MotionEvent.ACTION_CANCEL }

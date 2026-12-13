@@ -197,3 +197,21 @@ cancellation and known semantic failures remain explicit, and writes are not
 replayed. The backend respects the configured inactivity timeout and reports
 RECONNECTING activity. See the library's [recovery contract and loopback
 fixture](https://github.com/infiniforge/libinfinistore/blob/main/docs/sftp-recovery.md).
+
+The scoped media-publication collection operation accepts a verified caller’s InfiniSelect document URI and copies exact-sized prepared files atomically into that client’s `infini/<namespace>/media/…` directory. Paths cannot traverse links or overwrite existing files. Play uses this contract for offline Favorites; storage privileges stay in Folder.
+
+Embedded browser clients may request `selectArchivesAsFiles` to select archives (including archive links) as complete files rather than navigate into them. Default browsing remains unchanged. Play collection link metadata `infiniPlaySystem` selects the corresponding themed system artwork; embedded custom artwork retains precedence. Collection profile migration is scoped to the verified caller namespace and preserves filename conflicts.
+
+Validation 2026-12-05: final standalone build and tests passed (479 tasks). Play Android ART integration fixtures verified scoped profile migration, conflict preservation and update-only system metadata. Actual embedded archive taps and icon presentation still require handset acceptance.
+
+Read-only directory and source-metadata relay requests use Vault’s read-only catalog/stat APIs. Catalog inspection requests native backend ranges rather than a staged seekable copy and does not inspect writable image access. Play continues to consume opaque entry locations via InfiniSelect; copying an entire archive is the explicit offline-Favorite operation, not header inspection. ZIP directories may be at the end of the file; solid/sequential formats have different access costs.
+
+Selection relay descriptors expose Vault on-demand positional entry handles. Compressed-member caches stay in Vault, retain at most 4 MiB of requested blocks per source, and are released when their descriptor closes; Play consumes only InfiniSelect descriptors. Native archive catalogs no longer run a full integrity extraction of unrelated members. Selected extraction verifies at EOF and propagates errors through the descriptor.
+
+Indexed archive/image catalogs fail explicitly when a source cannot supply range access; the metadata request never silently downloads the whole indexed archive to manufacture a seekable file.
+
+Final validation: standalone Folder build and tests passed (`build/gateway-ranges-validation.log`, 485 tasks; 57 Vault tests). The packaged APK ART probe (`build/archive-range-final-runtime.log`) requested 20,783 bytes for a generated 16 MiB RAR catalog and 193,484 bytes across catalog/CUE/data-prefix reads, created no staged entry, and surfaced a damaged member’s CRC failure. Unit tests verify a 4 MiB requested-block cap, backward replay, cancellation and explicit refusal to download stream-only indexed archives for metadata. Installed-app/network game acceptance still requires device testing.
+
+When an embedded client requests `selectLinkDocuments`, tapping an `.iflink` selects the link document directly before target resolution/routing. This lets Play own its recent/favorite launch path and preserves profile hints. Normal directory rows and clients not requesting link documents retain their existing navigation behavior.
+
+The caller-scoped collection relay supports `discard-media` for UUID media sessions. Cleanup serializes with active publication, deletes completed/partial files in that session without following symlinks, and preserves sources and other sessions. See the pinned library’s relay-storage contract.

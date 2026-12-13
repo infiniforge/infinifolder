@@ -106,7 +106,7 @@ class StorageRuntime private constructor(context: Context) {
             }
         }
         archives.metadataResolver = { uri ->
-            provider.refForUri(uri)?.let { (provider.stat(it) as? ProviderResult.Success)?.value }
+            provider.refForUri(uri)?.let { ((if (it.providerId == archives.id) archives.statReadOnly(it) else provider.stat(it)) as? ProviderResult.Success)?.value }
                 ?.metadata?.let { it.sizeBytes to it.modifiedAtMillis }
         }
     }

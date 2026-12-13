@@ -110,14 +110,16 @@ class FileSelectionRelayProvider : ContentProvider() {
                 ?: throw FileNotFoundException("The saved InfiniFolder location is unavailable")
         } else suppliedUri
         val provider = StorageRuntime.get(app).provider
-        if (provider.refForUri(source) == null) {
-            throw FileNotFoundException("InfiniFolder cannot resolve this storage location")
-        }
-        val name = extras?.getString(EXTRA_DISPLAY_NAME)?.takeIf(String::isNotBlank)
+        val ref=provider.refForUri(source)
+            ?: throw FileNotFoundException("InfiniFolder cannot resolve this storage location")
+        val identity=Binder.clearCallingIdentity()
+        val metadata=try {((if (ref.providerId == StorageRuntime.get(app).archives.id) StorageRuntime.get(app).archives.statReadOnly(ref) else provider.stat(ref)) as? ProviderResult.Success)?.value?.metadata}
+            finally {Binder.restoreCallingIdentity(identity)}
+        val name = metadata?.name ?: extras?.getString(EXTRA_DISPLAY_NAME)?.takeIf(String::isNotBlank)
             ?: Uri.decode(source.lastPathSegment.orEmpty()).substringAfterLast('/').ifBlank { "Selected file" }
-        val mime = extras?.getString(EXTRA_MIME_TYPE)?.takeIf(String::isNotBlank)
+        val mime = metadata?.mimeType ?: extras?.getString(EXTRA_MIME_TYPE)?.takeIf(String::isNotBlank)
             ?: com.infinifolder.mime.MimeRegistry.guess(name)
-        val size = extras?.getLong(EXTRA_SIZE_BYTES, -1L)?.takeIf { it >= 0L }
+        val size = metadata?.sizeBytes ?: extras?.getLong(EXTRA_SIZE_BYTES, -1L)?.takeIf { it >= 0L }
         val relay = register(app, source, name, mime, size)
         grantToCallingPackages(relay)
         return Bundle().apply {
@@ -166,7 +168,7 @@ class FileSelectionRelayProvider : ContentProvider() {
         }
         val provider = StorageRuntime.get(requireNotNull(context)).provider
         val ref = provider.refForUri(source) ?: throw FileNotFoundException("Archive location is unavailable")
-        val entry = when (val result = provider.stat(ref)) {
+        val entry = when (val result = StorageRuntime.get(requireNotNull(context)).archives.statReadOnly(ref)) {
             is ProviderResult.Success -> result.value
             is ProviderResult.Failure -> throw FileNotFoundException(result.message).apply { initCause(result.cause) }
             is ProviderResult.Unsupported -> throw FileNotFoundException("Archive metadata is unsupported")
@@ -319,7 +321,8 @@ class FileSelectionRelayProvider : ContentProvider() {
         val provider = StorageRuntime.get(context).provider
         val ref = provider.refForUri(item.source)
         if (ref != null) {
-            when (val result = provider.openNativeSeekable(ref, false)) {
+            when (val result = if (ref.providerId == StorageRuntime.get(context).archives.id)
+                StorageRuntime.get(context).archives.openOnDemandSeekable(ref) else provider.openNativeSeekable(ref, false)) {
                 is ProviderResult.Success -> {
                     com.infinifolder.storage.DiagnosticLog.record("infiniselect.source.open",
                         "name=${item.name} provider=${ref.providerId} access=positional")

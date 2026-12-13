@@ -136,6 +136,7 @@ internal class FolderBrowserController(
     private var breadcrumbsEnabled = true
     private var sortByModified = false
     private var selectLinkDocuments = false
+    private var selectArchivesAsFiles = false
     private var embeddedWidth = 1
     private var embeddedHeight = 1
     private var current: Uri? = null
@@ -336,6 +337,7 @@ internal class FolderBrowserController(
     fun open(intent: Intent?) {
         breadcrumbsEnabled = intent?.getBooleanExtra("breadcrumbs", true) ?: true
         sortByModified = intent?.getBooleanExtra("sortModified", false) ?: false
+        selectArchivesAsFiles = intent?.getBooleanExtra("selectArchivesAsFiles", false) ?: false
         selectLinkDocuments = intent?.getBooleanExtra("selectLinkDocuments", false) ?: false
         val preferredView = io.github.gretchycat.infiniselect.FileViewMode.fromWire(
             intent?.getStringExtra(FileSelectionContract.EXTRA_PREFERRED_VIEW_MODE)
@@ -815,6 +817,7 @@ internal class FolderBrowserController(
         bar.addView(openFull)
         bar.addView(selectionDoneView)
         grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        var pressedSelectionItem: DragItem? = null
         scroll =
             PullToRefreshScrollView(this).apply {
                 isFillViewport = true
@@ -824,27 +827,22 @@ internal class FolderBrowserController(
                     loadVisibleIcons()
                 }
                 viewTreeObserver.addOnGlobalLayoutListener { loadVisibleIcons() }
-                onGridLongPressAt = { event ->
+                onGridTouchDown = { event ->
+                    pressedSelectionItem = if (usesLauncherTouch()) null else
+                        com.infinifolder.BrowserViewCoordinates.pointIn(root, this, event.x, event.y)?.let {
+                            launcherItemAt(it.x, it.y, contentOnly = true)
+                        }
+                }
+                onGridLongPressAt = {
                     if (usesLauncherTouch()) false
                     else {
-                        val bounds = android.graphics.Rect()
-                        val origin = IntArray(2)
-                        dragItems
-                            .lastOrNull { item ->
-                                item.card.getLocationOnScreen(origin)
-                                val localX = (event.rawX - origin[0]).toInt()
-                                val localY = (event.rawY - origin[1]).toInt()
-                                item.card.getLocalVisibleRect(bounds) &&
-                                    bounds.contains(localX, localY) &&
-                                    (iconMode || isCardContentHit(item, localX.toFloat(), localY.toFloat()))
-                            }
-                            ?.let { item ->
-                                if (selectionMode) handleSelectionLongPress(item.entry, item.card)
-                                else {
-                                    showLauncherEntryActions(item.entry, item.card)
-                                    true
-                                }
-                            } ?: if (!selectionMode && !embedded) true else selectionMode
+                        val item = pressedSelectionItem?.takeIf { pressed ->
+                            dragItems.any { it === pressed } && pressed.card.isAttachedToWindow && pressed.card.isShown
+                        }
+                        if (item != null) {
+                            if (selectionMode) handleSelectionLongPress(item.entry, item.card)
+                            else { showLauncherEntryActions(item.entry, item.card); true }
+                        } else if (!selectionMode && !embedded) true else selectionMode
                     }
                 }
                 onRefreshListener = { current?.let { show(it, currentDisplayName) } }
@@ -1265,6 +1263,7 @@ internal class FolderBrowserController(
             val previous = trail.indexOfLast { it.uri == uri }
             if (previous >= 0) {
                 while (trail.size > previous + 1) trail.removeAt(trail.lastIndex)
+                trail[previous] = Crumb(uri, headerName)
             } else trail.add(Crumb(uri, headerName))
         }
         persistSelectionBreadcrumbs()
@@ -1302,8 +1301,7 @@ internal class FolderBrowserController(
                 try {
                     val ref = runtime.provider.refForUri(uri)
                     phase = "validate provider"
-                    val syntheticApplicationPublic =
-                        selectionMode && uri == BrowserLocations.uri("application_public")
+                    val syntheticApplicationPublic = uri == BrowserLocations.uri("application_public")
                     if (ref == null && !syntheticApplicationPublic)
                         throw IOException("No storage provider owns this location")
                     phase = "read cached folder artwork"
@@ -1315,10 +1313,9 @@ internal class FolderBrowserController(
                     phase = "list location"
                     val listing =
                         when {
-                            selectionMode &&
-                                uri == com.infinifolder.storage.ContainerLinksProvider.ROOT ->
+                            uri == com.infinifolder.storage.ContainerLinksProvider.ROOT ->
                                 ProviderResult.Success(selectionRootEntries())
-                            selectionMode && uri == BrowserLocations.uri("application_public") ->
+                            syntheticApplicationPublic ->
                                 ProviderResult.Success(selectionApplicationPublicEntries())
                             else -> runtime.provider.list(requireNotNull(ref))
                         }
@@ -1641,7 +1638,7 @@ internal class FolderBrowserController(
                     addView(profile)
                     setOnClickListener { show(crumb.uri, crumb.name) }
                 }
-                installTitleBarFallbackDrag(crumbView, currentCrumbHandle = true)
+                installTitleBarFallbackDrag(crumbView, currentCrumbHandle = true, copyLocation = crumb.uri)
                 currentSpaceProfileView = profile
                 breadcrumbs.addView(crumbView, LinearLayout.LayoutParams(-2, -1))
                 loadSpaceProfile(crumb.uri, profile, profileGeneration)
@@ -1661,7 +1658,7 @@ internal class FolderBrowserController(
                         tooltipText = crumb.name
                         setOnClickListener { show(crumb.uri, crumb.name) }
                     }
-                installTitleBarFallbackDrag(ancestorCrumb)
+                installTitleBarFallbackDrag(ancestorCrumb, copyLocation = crumb.uri)
                 breadcrumbs.addView(ancestorCrumb, LinearLayout.LayoutParams(-2, -1))
             }
         }
@@ -1692,6 +1689,7 @@ internal class FolderBrowserController(
     private fun windowDragTouchListener(
         acceptDown: (View, MotionEvent) -> Boolean = { _, _ -> true },
         clickOnTap: Boolean = false,
+        longPressOnHold: Boolean = false,
     ): View.OnTouchListener {
         var active = false
         var moved = false
@@ -1753,8 +1751,10 @@ internal class FolderBrowserController(
                     active = false
                     handle.parent?.requestDisallowInterceptTouchEvent(false)
                     if (moved) saveWindowPlacement()
-                    else if (event.actionMasked == MotionEvent.ACTION_UP && clickOnTap)
-                        handle.performClick()
+                    else if (event.actionMasked == MotionEvent.ACTION_UP && clickOnTap) {
+                        val held = event.eventTime - event.downTime >= ViewConfiguration.getLongPressTimeout()
+                        if (!longPressOnHold || !held || !handle.performLongClick()) handle.performClick()
+                    }
                     true
                 }
                 else -> active
@@ -1763,7 +1763,10 @@ internal class FolderBrowserController(
     }
 
     /** Expand the short current-crumb drag area into the title bar's right side when needed. */
-    private fun installTitleBarFallbackDrag(view: View, currentCrumbHandle: Boolean = false) {
+    private fun installTitleBarFallbackDrag(view: View, currentCrumbHandle: Boolean = false, copyLocation: Uri? = null) {
+        copyLocation?.let { uri ->
+            view.setOnLongClickListener { com.infinifolder.BreadcrumbClipboard.copy(this, runtime.local, uri) }
+        }
         view.setOnTouchListener(
             windowDragTouchListener(
                 acceptDown = { handle, event ->
@@ -1771,6 +1774,7 @@ internal class FolderBrowserController(
                         (currentCrumbDragHandleIsNarrow() && isInTitleBarRightHalf(handle, event))
                 },
                 clickOnTap = true,
+                longPressOnHold = copyLocation != null,
             )
         )
     }
@@ -2206,7 +2210,7 @@ internal class FolderBrowserController(
         val staggeredLabelWidthPx =
             if (staggered) FileViewGrid.staggeredLabelWidthPx(params.width, columns, density) else 0
         val cellHeight = when {
-            !iconMode -> (64 * density).roundToInt()
+            !iconMode -> FileEntryCard.listRowHeightPx(this)
             staggered -> FileViewGrid.staggeredRowHeightPx(iconDp, density)
             else -> ((iconDp + 48) * density).roundToInt()
         }
@@ -2547,17 +2551,16 @@ internal class FolderBrowserController(
     }
 
     private fun launcherItemAt(x: Float, y: Float, contentOnly: Boolean = false): DragItem? {
-        val rootLocation = IntArray(2)
-        val cardLocation = IntArray(2)
         val visible = android.graphics.Rect()
-        root.getLocationOnScreen(rootLocation)
         return dragItems.lastOrNull { item ->
-            item.card.getLocationOnScreen(cardLocation)
-            val localX = x + rootLocation[0] - cardLocation[0]
-            val localY = y + rootLocation[1] - cardLocation[1]
-            item.card.isShown && item.card.getLocalVisibleRect(visible) &&
-                visible.contains(localX.toInt(), localY.toInt()) &&
-                (!contentOnly || iconMode || horizontalStrip || isCardContentHit(item, localX, localY))
+            val bounds = com.infinifolder.BrowserViewCoordinates.boundsIn(root, item.card)
+            if (bounds == null) false else {
+                val localX = x - bounds.left
+                val localY = y - bounds.top
+                item.card.isShown && item.card.getLocalVisibleRect(visible) &&
+                    visible.contains(localX.toInt(), localY.toInt()) &&
+                    (!contentOnly || iconMode || horizontalStrip || isCardContentHit(item, localX, localY))
+            }
         }
     }
 
@@ -2740,7 +2743,7 @@ internal class FolderBrowserController(
                     })
                 }
                 if (embedded) {
-                    showEmbeddedActions(actions, anchor)
+                    showEmbeddedActions(actions, anchor, title = entry.metadata.name)
                     return true
                 }
                 val menu = android.widget.PopupMenu(this, anchor)
@@ -2894,35 +2897,13 @@ internal class FolderBrowserController(
     }
 
     /** Navigate to a synthetic browser location referenced by a shortcut. */
-    private fun navigateSelectionLocation(uri: Uri, name: String): Boolean {
-        val location = BrowserLocations.find(uri) ?: return false
-        when (location.key) {
-            "application_public" -> show(uri, name)
-            "partial_downloads" ->
-                show(com.infinifolder.storage.PartialDownloadsProvider.ROOT, name)
-            "external_link_history" ->
-                show(com.infinifolder.storage.RecentExternalLinksProvider.ROOT, name)
-            "installed_apps" -> show(com.infinifolder.apps.AppsUri.ROOT_URI, name)
-            "virtual-root" -> show(com.infinifolder.storage.ContainerLinksProvider.ROOT, name)
-            "internal_shared" ->
-                if (runtime.local.hasAccess()) show(runtime.local.rootUri, name)
-                else
-                    fallbackSelection(
-                        "This location needs access through InfiniFolder's full browser"
-                    )
-            "pin_board" ->
-                if (runtime.local.hasAccess()) {
-                    val pinBoardUri =
-                        runtime.local.uriFor(
-                            java.io.File(runtime.local.store.root, PinBoardDirectory.RELATIVE_PATH)
-                        )
-                    show(pinBoardUri, name)
-                } else
-                    fallbackSelection(
-                        "This location needs access through InfiniFolder's full browser"
-                    )
-            else -> return false
-        }
+    private fun navigateBrowserLocation(uri: Uri, name: String): Boolean {
+        val target = BrowserLocations.floatingDirectory(uri, runtime.local) ?: return false
+        if (runtime.local.owns(target) && !runtime.local.hasAccess()) {
+            val message = "This location needs access through InfiniFolder's full browser"
+            if (selectionMode) fallbackSelection(message)
+            else Toast.makeText(this, message, Toast.LENGTH_LONG).show()
+        } else show(target, name)
         return true
     }
 
@@ -2943,8 +2924,14 @@ internal class FolderBrowserController(
                             val target = resolved.value
                             val targetName =
                                 target.name?.takeIf { it.isNotBlank() } ?: entry.metadata.name
-                            if (navigateSelectionLocation(target.uri, targetName)) return@onMain
                             val targetEntry = target.entry
+                            if (openEmbeddedSelections &&
+                                (targetEntry?.metadata?.isDirectory == true || BrowserLocations.find(target.uri) != null)
+                            ) {
+                                openLinkedUri(entry.uri)
+                                return@onMain
+                            }
+                            if (navigateBrowserLocation(target.uri, targetName)) return@onMain
                             val namedTarget =
                                 targetEntry?.let { actual ->
                                     actual.copy(metadata = actual.metadata.copy(name = targetName))
@@ -2954,7 +2941,8 @@ internal class FolderBrowserController(
                                 SelectionLinkRouting.Action.DIRECTORY ->
                                     show(requireNotNull(namedTarget).uri, targetName)
                                 SelectionLinkRouting.Action.ARCHIVE ->
-                                    browseArchive(requireNotNull(targetEntry), targetName) {
+                                    if (selectArchivesAsFiles) selectEntry(SelectionLinkRouting.selectedFile(entry, requireNotNull(namedTarget), embedded && selectLinkDocuments))
+                                    else browseArchive(requireNotNull(targetEntry), targetName) {
                                         selectEntry(
                                             SelectionLinkRouting.selectedFile(
                                                 entry,
@@ -2990,6 +2978,10 @@ internal class FolderBrowserController(
 
     private fun activate(entry: ResourceEntry) {
         if (selectionMode) {
+            if (SelectionLinkRouting.selectDocument(entry, embedded && selectLinkDocuments)) {
+                selectEntry(entry)
+                return
+            }
             val location = BrowserLocations.find(entry.uri)
             if (
                 current == com.infinifolder.storage.ContainerLinksProvider.ROOT && location != null
@@ -3026,12 +3018,13 @@ internal class FolderBrowserController(
                         else selectEntry(entry)
                 }
             } else if (entry.metadata.isDirectory) show(entry.uri, entry.metadata.name)
-            else if (browseArchive(entry) { selectEntry(entry) }) Unit
+            else if (!selectArchivesAsFiles && browseArchive(entry) { selectEntry(entry) }) Unit
             else if (com.infinifolder.storage.LinkResolver.kind(entry.metadata) != null) {
                 activateSelectionLink(entry)
             } else selectEntry(entry)
             return
         }
+        if (navigateBrowserLocation(entry.uri, entry.metadata.name)) return
         when {
             entry.metadata.isDirectory -> show(entry.uri, entry.metadata.name)
             browseArchive(entry) { launchInMain(entry.uri) } -> Unit
@@ -3682,14 +3675,9 @@ internal class FolderBrowserController(
             relayEmbeddedOpen(uri, edit = inApp)
             return
         }
-        val launch =
-            if (inApp)
-                Intent(this, MainActivity::class.java)
-                    .setAction(MainActivity.ACTION_HOME_ITEM_IN_APP)
-                    .setData(uri)
-                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-            else HomeItemActivity.intent(this, uri)
-        startActivity(launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+        val launch = if (inApp) MainActivity.directoryIntent(this, uri)
+            else HomeItemActivity.launcherIntent(this, uri).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        startActivity(launch)
         dismissWindow()
     }
 
@@ -3878,10 +3866,12 @@ internal class FolderBrowserController(
         modified: Boolean,
         links: Boolean,
         actions: List<io.github.gretchycat.infiniselect.SelectionAction>,
+        archivesAsFiles: Boolean = false,
     ) {
         breadcrumbsEnabled = breadcrumbs
         sortByModified = modified
         selectLinkDocuments = links
+        selectArchivesAsFiles = archivesAsFiles
         callerFileActions = actions
         applyToolbarVisibility()
         if (listingReady) render(currentEntries)
@@ -3939,8 +3929,11 @@ internal class FolderBrowserController(
         anchor: View? = null,
         title: String? = null,
         message: String? = null,
+        anchorRect: android.graphics.Rect? = null,
     ) {
         if (actions.isEmpty() && title == null && message == null) return
+        // Keep the original file's anchor if a queued listing refresh replaces its card.
+        val requestedAnchorBounds = anchorRect ?: com.infinifolder.BrowserViewCoordinates.boundsIn(root, anchor)
         root.findViewWithTag<View>("embedded-actions")?.let(root::removeView)
         val edge = dp(8)
         fun activeSurfaceWidth(): Int = root.width.takeIf { it > 0 }
@@ -4053,25 +4046,10 @@ internal class FolderBrowserController(
             val height = root.height.takeIf { it > 0 } ?: surfaceHeight
             val menuWidth = scroll.width.coerceAtMost((width - edge * 2).coerceAtLeast(1))
             val menuHeight = scroll.height.coerceAtMost((height - edge * 2).coerceAtLeast(1))
-            val anchorBounds = android.graphics.Rect()
-            val attachedAnchor = anchor?.takeIf { it.isAttachedToWindow }
-            var ancestor: View? = attachedAnchor
-            while (ancestor != null && ancestor !== root) ancestor = ancestor.parent as? View
-            val hasAnchorBounds = when {
-                attachedAnchor == null -> false
-                attachedAnchor === root -> {
-                    anchorBounds.set(0, 0, root.width, root.height)
-                    true
-                }
-                ancestor === root -> {
-                    root.offsetDescendantRectToMyCoords(attachedAnchor, anchorBounds)
-                    true
-                }
-                else -> false
-            }
-            val left = if (hasAnchorBounds) anchorBounds.left else (width - menuWidth) / 2
-            val below = if (hasAnchorBounds) anchorBounds.bottom + dp(4) else (height - menuHeight) / 2
-            val above = if (hasAnchorBounds) anchorBounds.top - menuHeight - dp(4) else below
+            val anchorBounds = requestedAnchorBounds
+            val left = anchorBounds?.left ?: (width - menuWidth) / 2
+            val below = anchorBounds?.let { it.bottom + dp(4) } ?: (height - menuHeight) / 2
+            val above = anchorBounds?.let { it.top - menuHeight - dp(4) } ?: below
             val xInset = minOf(edge, (width - menuWidth).coerceAtLeast(0) / 2)
             val yInset = minOf(edge, (height - menuHeight).coerceAtLeast(0) / 2)
             val x = left.coerceIn(xInset, (width - menuWidth - xInset).coerceAtLeast(xInset))
@@ -4174,6 +4152,9 @@ internal class FolderBrowserController(
 
     /** A held launcher item opens management actions; moving still starts a drag. */
     private fun showLauncherEntryActions(entry: ResourceEntry, anchor: View? = null) {
+        val menuGeneration = navigationGeneration
+        val menuDirectory = current
+        val menuBounds = com.infinifolder.BrowserViewCoordinates.boundsIn(root, anchor)
         Thread({
             val shortcut = if (ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType))
                 runCatching { iconResolver.shortcutInfo(entry) }.getOrNull() else null
@@ -4248,8 +4229,9 @@ internal class FolderBrowserController(
                 }
             }
             onMain {
-                if (windowView != null && root.isAttachedToWindow && actions.isNotEmpty()) {
-                    showEmbeddedActions(actions, anchor)
+                if (windowView != null && root.isAttachedToWindow && actions.isNotEmpty() &&
+                    navigationGeneration == menuGeneration && current == menuDirectory) {
+                    showEmbeddedActions(actions, title = entry.metadata.name, anchorRect = menuBounds)
                 }
             }
         }, "infinifolder-long-press-actions").start()

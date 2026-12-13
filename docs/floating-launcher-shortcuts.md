@@ -19,8 +19,10 @@ and `.iflink`/symbolic links resolve through the existing storage/link service.
 Resolved web links launch the browser or registered Android URI handler directly
 from the transparent dispatcher, without opening the InfiniFolder browser first. When a
 container opens in a floating window, the full Folder activity is finished or its task is
-backgrounded so it does not remain visible behind the overlay. Overlay permission still
-uses the existing prompt and full-browser fallback.
+backgrounded so it does not remain visible behind the overlay. The permission
+prompt for InfiniLaunch offers **Allow** and **Cancel**. Returning from Settings
+without granting overlay permission closes the prompt. Shortcuts opened by other
+launchers can also offer **Open in InfiniFolder**.
 Office/EPUB/APK and other recognized package documents keep their existing open
 routes rather than becoming folders merely because they contain an archive.
 
@@ -148,8 +150,9 @@ and on Android Home/Recents task-switch events; its last geometry is preserved.
 Opening the search dialog does not dismiss the browser, and dismissing search by
 itself leaves the browser open. Active launcher file transfers and native shortcut
 drags also suppress focus-loss dismissal so the window remains available through the
-drop action. The title-bar maximize action opens the current container in the browser.
-The browser toolbar can reopen its current directory as a floating window.
+drop action. The title-bar maximize action opens the current folder in the full
+browser and builds its breadcrumb trail from that destination. The browser toolbar
+can reopen its current directory as a floating window.
 
 The floating overlay's outside-tap, search, app-switch and drop lifecycle has not yet
 been confirmed on-device; verify tapping the surrounding screen, opening another app
@@ -165,12 +168,12 @@ keeps the same trail. There is no parent-navigation entry above the opened root.
 
 The trail scrolls horizontally when it exceeds the title area. The container
 icon and empty title-bar space drag the window. The right half of the current
-breadcrumb is also a drag surface; taps there still navigate. Breadcrumb labels
-and the current crumb's left half remain available for horizontal trail scrolling.
-If that crumb handle is narrower than half the window, drags starting in the
-title bar's right half also move the window; taps still navigate or activate
-controls, and the left side remains available for horizontal trail scrolling.
-No extra toolbar row consumes file space.
+breadcrumb is also a drag surface. Tap a breadcrumb to navigate, or hold it
+still to copy that folder's path. Local folders copy a filesystem path. Other
+destinations copy their storage URI. In the full browser, **Copy path** is in
+the breadcrumb's long-press menu. If the current crumb handle is narrower than
+half the window, drags starting in the title bar's right half also move the
+window. The left side remains available for horizontal trail scrolling.
 
 ## Floating-window backdrop
 

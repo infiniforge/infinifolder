@@ -1,6 +1,12 @@
 package com.infinifolder
 
 import android.net.Uri
+import com.infinifolder.apps.AppsUri
+import com.infinifolder.storage.ContainerLinksProvider
+import com.infinifolder.storage.LocalStorageProvider
+import com.infinifolder.storage.PartialDownloadsProvider
+import com.infinifolder.storage.RecentExternalLinksProvider
+import java.io.File
 
 /** Navigation destinations for browser pages, not filesystem/protocol capabilities. */
 internal object BrowserLocations {
@@ -18,6 +24,18 @@ internal object BrowserLocations {
     fun forKey(key: String?) = locations[key]
     fun uri(key: String?) = forKey(key)?.let { Uri.Builder().scheme(SCHEME).authority(it.key).build() }
     fun owns(uri: Uri) = uri.scheme.equals(SCHEME, true)
+
+    fun floatingDirectory(uri: Uri, local: LocalStorageProvider): Uri? = when (find(uri)?.key) {
+        "internal_shared" -> local.rootUri
+        "pin_board" -> local.uriFor(File(local.store.root, PinBoardDirectory.RELATIVE_PATH))
+        "installed_apps" -> AppsUri.ROOT_URI
+        "partial_downloads" -> PartialDownloadsProvider.ROOT
+        "external_link_history" -> RecentExternalLinksProvider.ROOT
+        "virtual-root" -> ContainerLinksProvider.ROOT
+        "application_public" -> uri
+        else -> null
+    }
+
     fun find(uri: Uri): Location? = runCatching {
         if (owns(uri) && uri.isHierarchical && uri.userInfo == null && uri.port == -1 &&
             uri.path.orEmpty() in setOf("", "/") && uri.query == null && uri.fragment == null) locations[uri.host] else null

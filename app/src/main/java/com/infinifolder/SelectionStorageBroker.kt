@@ -81,13 +81,13 @@ internal class SelectionStorageBroker(private val app: Context) {
                         ?: throw FileNotFoundException("Storage source unavailable")
                 // A selected archive is browsable through the same public listing call.
                 // Keep archive URI construction and parsing inside the storage owner.
-                val metadata = (runtime.provider.stat(ref) as? ProviderResult.Success)?.value?.metadata
+                val metadata = ((if (ref.providerId == runtime.archives.id) runtime.archives.statReadOnly(ref) else runtime.provider.stat(ref)) as? ProviderResult.Success)?.value?.metadata
                 if (metadata != null && !metadata.isDirectory && ArchiveFormats.isArchive(metadata.name, metadata.mimeType)) {
                     require(!metadata.isSymbolicLink) { "Cannot browse a symbolic-link container" }
                     ref = runtime.provider.refForUri(ArchiveUri.toArchiveUri(source))
                         ?: throw FileNotFoundException("Container browsing unavailable")
                 }
-                val result = runtime.provider.list(ref)
+                val result = if (ref.providerId == runtime.archives.id) runtime.archives.listReadOnly(ref) else runtime.provider.list(ref)
                 if (result is ProviderResult.Success) {
                     loading = result.isLoading
                     notice = result.notice
@@ -149,6 +149,11 @@ internal class SelectionStorageBroker(private val app: Context) {
     fun collection(args: Bundle, caller: String): Bundle {
         val client = requireNotNull(args.getString("client"))
         val segments = args.getStringArrayList("segments").orEmpty()
+        if (args.getString("operation") == "migrate") {
+            CollectionScope.migrate(Environment.getExternalStorageDirectory(), caller, client,
+                requireNotNull(args.getStringArrayList("fromSegments")), segments)
+            return Bundle().apply { putString("uri", Uri.fromFile(CollectionScope.directory(Environment.getExternalStorageDirectory(), caller, client, segments)).toString()) }
+        }
         val directory =
             CollectionScope.directory(
                 Environment.getExternalStorageDirectory(),
@@ -162,11 +167,33 @@ internal class SelectionStorageBroker(private val app: Context) {
         val uri =
             when (args.getString("operation")) {
                 "directory" -> Uri.fromFile(directory)
+                "discard-media" -> {
+                    require(segments.firstOrNull()=="media" && segments.size in 2..4) {"Invalid media session"}
+                    CollectionScope.discardMedia(directory)
+                    Uri.fromFile(directory)
+                }
+                "publish-media" -> {
+                    require(segments.firstOrNull()=="media") {"Media writes need the caller media namespace"}
+                    val source=Uri.parse(requireNotNull(args.getString("source")))
+                    require(source.scheme=="content" && source.authority==caller+".infiniselect.documents") {"Media source must belong to the requesting app"}
+                    val expected=args.getLong("bytes",-1)
+                    require(expected in 1..(4L*1024*1024*1024)) {"Invalid media size"}
+                    val input=app.contentResolver.openInputStream(source) ?: throw FileNotFoundException("Prepared media is unreadable")
+                    val receiver=args.getParcelable<android.os.ResultReceiver>("progress")
+                    val target=input.use {CollectionScope.publishMedia(directory,requireNotNull(args.getString("relative")),it,expected) {done,total ->
+                        receiver?.send(0,Bundle().apply {putLong("bytes",done);putLong("total",total)})
+                    }}
+                    Uri.fromFile(target)
+                }
                 "put",
+                "update",
                 "remove" -> {
                     val text = requireNotNull(args.getString("shortcut"))
                     val shortcut = FileShortcut.decode(text)
-                    if (args.getString("operation") == "remove") {
+                    if (args.getString("operation") == "update") {
+                        shortcut.updateExisting(directory)
+                        Uri.fromFile(directory)
+                    } else if (args.getString("operation") == "remove") {
                         CollectionScope.remove(directory, shortcut.targetUri)
                         Uri.fromFile(directory)
                     } else

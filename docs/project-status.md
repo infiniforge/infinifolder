@@ -1,16 +1,18 @@
 # Project status
 
-Updated 2026-11-16. Four applications currently have independent Android
-builds: Infinifolder, Infinimedia, InfiniScribe and Infinikey. Five additional
-application repositories are planned placeholders, not buildable applications.
-Eleven reusable library repositories are pinned independently. Source locks
-fetch only each buildable application's declared library closure. Folder
-provides advanced storage through Android document/stream interfaces; Media and
-Scribe use libinfiniselect and SAF without including Store/Vault. Key shares the
-branding but has no suite-library or Folder storage dependency.
+Documentation reviewed 2026-12-04. Nine applications have standalone Android
+build configurations: Folder, Media, Scribe, Infinikey, Canvas, Wave, Mesh,
+Launch and Play. Track, Skin and Step remain documentation-only plans. The
+central inventory contains 17 shared libraries and the canonical icon theme;
+each app pins only its own declared dependency closure. All buildable apps use
+libinfiniselect for file/storage workflows, including Infinikey. Folder owns
+advanced storage; consumer apps use its public contracts rather than its source
+or private files. Current Folder build metadata declares 0.1.18/code 19.
 
-Current repository inventory, exact commits, APK sizes and executed test results
-are in the [separation audit](architecture-audit.md). Use the
+Current component ownership is in the generated [ecosystem map](ECOSYSTEM.md);
+source pins remain authoritative in `dependencies.lock.json`. The
+[separation audit](architecture-audit.md) preserves historical commits, APK sizes
+and executed results; recent build evidence is in [storage validation](storage-validation.md). Use the
 [Android build guide](android-builds.md) and [dependency graph](architecture.md).
 The [task list](feature-todo.md) and [roadmap](roadmap.md) record future plans,
 not additional tasks in this audit;
@@ -25,7 +27,7 @@ device validation; compilation alone does not establish these behaviors.
 
 | Area | Current implementation | Reference |
 | --- | --- | --- |
-| Libraries | Eleven pinned, standalone library repositories; handler discovery, dependency availability and bounded probes; typed services and existing stream pipelines | [Architecture](architecture.md), [runtime discovery](runtime-capabilities.md) |
+| Libraries | Independently pinned library closure; handler discovery, dependency availability and bounded probes; typed services and existing stream pipelines | [Architecture](architecture.md), [runtime discovery](runtime-capabilities.md) |
 | Storage | Local, SAF, SFTP, FTP/FTPS, SMB, WebDAV, application catalogs and torrent sources; actual resource capabilities govern operations | [Storage contracts](storage-api-consistency.md) |
 | Containers | Supported archives, partitions and filesystem images; guarded ZIP/TAR/compressed/FAT/ext writes; nested write chains remain limited | [Format coverage](file-formats.md), [batches](container-batching.md) |
 | Transfers | Shared preflight, verification, cancellation/undo, source checks, recovery and operation history; ordinary active queues are process-local | [Cancellation](transfer-cancellation.md), [Activity](concurrent-activity.md) |

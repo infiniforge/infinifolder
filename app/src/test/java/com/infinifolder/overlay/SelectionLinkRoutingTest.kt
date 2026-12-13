@@ -21,6 +21,15 @@ class SelectionLinkRoutingTest {
             TestUri(uri),
         )
 
+    @Test fun requestedLinkDocumentsAreSelectedBeforeTargetRouting() {
+        // No target metadata or target read is required, including offline or mounted archive targets.
+        val original=entry("file:///infini/play/recents/3DO/Game.iflink","Game.iflink",mime="application/vnd.infinifolder.shortcut+json")
+        assertTrue(SelectionLinkRouting.selectDocument(original,true))
+        assertFalse(SelectionLinkRouting.selectDocument(original,false))
+        assertFalse(SelectionLinkRouting.selectDocument(entry("file:///roms/Game.zip","Game.zip"),true))
+        assertFalse(SelectionLinkRouting.selectDocument(entry("file:///folder","folder",directory=true),true))
+    }
+
     @Test
     fun directoryTargetsNavigateRegardlessOfSchemeOrShortcutLocation() {
         for (uri in

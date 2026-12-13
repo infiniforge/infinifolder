@@ -23,6 +23,24 @@ class FileEntryCard(
     missingProgramInitially: Boolean = false,
     private val showLinkBadge: Boolean = true,
 ) {
+    companion object {
+        /** Shared by measured cards and virtualized lists, including enlarged system fonts. */
+        fun listRowHeightPx(context: Context): Int {
+            val density = context.resources.displayMetrics.density
+            fun dp(value: Int) = (value * density).toInt()
+            fun textHeight(size: Float, monospace: Boolean = false): Int = TextView(context).run {
+                textSize = size
+                if (monospace) typeface = android.graphics.Typeface.MONOSPACE
+                text = "Mg"
+                maxLines = 1
+                measure(View.MeasureSpec.UNSPECIFIED, View.MeasureSpec.UNSPECIFIED)
+                measuredHeight
+            }
+            val labels = textHeight(14f, com.infinifolder.theme.ThemeManager.activeTheme.fontMonospace) + textHeight(12f)
+            return maxOf(dp(44), labels) + 2 * dp(4)
+        }
+    }
+
     private fun dp(value: Int) = (value * context.resources.displayMetrics.density).toInt()
     private val cardTheme = com.infinifolder.theme.ThemeManager.activeTheme
     private val fg = if (selectedItem) cardTheme.selectionText else cardTheme.textPrimary
@@ -40,7 +58,7 @@ class FileEntryCard(
             val hPad = if (asGrid) dp(2) else dp(10)
             val vPad = dp(4)
             setPadding(hPad, vPad, hPad, vPad)
-            minimumHeight = dp(if (asGrid) 64 else 48)
+            minimumHeight = if (asGrid) dp(64) else listRowHeightPx(context)
             if (!asGrid) {
                 if (selectedItem) {
                     background = GradientDrawable().apply {
@@ -247,6 +265,10 @@ class FileEntryCard(
         metaView = if (!asGrid) {
             TextView(this).apply {
                 text = metadata
+                // Keep every list item to the same two text lines, including long
+                // shortcut targets and metadata updated after artwork resolution.
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
                 textSize = 12f
                 setTextColor(cardTheme.textSecondary)
             }.also { labels.addView(it) }

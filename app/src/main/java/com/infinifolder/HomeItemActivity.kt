@@ -21,6 +21,7 @@ class HomeItemActivity : Activity(), com.infinifolder.viewer.StartupDispatcher {
     private var pendingContainer: Uri? = null
     private var pendingContainerName: String? = null
     private var requestConsumed = false
+    private var fromDesktopLauncher = false
     override fun onCreate(savedInstanceState: Bundle?) {
         com.infinifolder.viewer.DebugTools.activityStarting(this)
         val started = android.os.SystemClock.uptimeMillis()
@@ -37,14 +38,21 @@ class HomeItemActivity : Activity(), com.infinifolder.viewer.StartupDispatcher {
         DiagnosticLog.record("home.dispatch.theme-ready", "elapsedMs=${android.os.SystemClock.uptimeMillis() - started}")
         pendingContainer = savedInstanceState?.getString("container")?.let(Uri::parse)
         pendingContainerName = savedInstanceState?.getString("container_name")
+        fromDesktopLauncher = savedInstanceState?.getBoolean(EXTRA_FLOAT_BROWSER_LOCATION)
+            ?: intent.getBooleanExtra(EXTRA_FLOAT_BROWSER_LOCATION, false)
         if (pendingContainer != null) return
         val restoredRequest = savedInstanceState?.getBoolean("request_consumed", false) == true ||
             intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
-        val uri = intent.data?.takeUnless { restoredRequest }
+        if (restoredRequest) {
+            finish()
+            overridePendingTransition(0, 0)
+            return
+        }
+        val reference = intent.data
         // Do not retain the file/cache URI as this dispatcher's next launch.
         setIntent(Intent(this, HomeItemActivity::class.java).setAction(Intent.ACTION_MAIN))
         requestConsumed = true
-        if (uri == null) {
+        if (reference == null) {
             // The ordinary application icon opens the browser; resource pins stay
             // in this independent transparent task until their destination is ready.
             startActivity(Intent(this, MainActivity::class.java).setAction(Intent.ACTION_MAIN)
@@ -55,7 +63,10 @@ class HomeItemActivity : Activity(), com.infinifolder.viewer.StartupDispatcher {
         }
         Thread {
             try {
-                val provider = StorageRuntime.get(this).provider
+                val runtime = StorageRuntime.get(this)
+                val provider = runtime.provider
+                val uri = StorageDocumentsProvider.resolveReference(this, reference)
+                    ?: throw java.io.IOException("This shortcut's storage reference is unavailable")
                 val ref = provider.refForUri(uri)
                 val stat = ref?.let { provider.stat(it) }
                 if (stat is ProviderResult.Failure) throw java.io.IOException(stat.message)
@@ -73,17 +84,36 @@ class HomeItemActivity : Activity(), com.infinifolder.viewer.StartupDispatcher {
                         else -> Unit
                     }
                 }
+                val canonical = StorageDocumentsProvider.resolveReference(this, target)
+                    ?: throw java.io.IOException("This shortcut's storage reference is unavailable")
+                if (canonical != target) {
+                    target = canonical
+                    entry = provider.refForUri(canonical)?.let { canonicalRef ->
+                        when (val stat = provider.stat(canonicalRef)) {
+                            is ProviderResult.Success -> stat.value
+                            is ProviderResult.Failure -> throw java.io.IOException(stat.message, stat.cause)
+                            is ProviderResult.Unsupported -> null
+                        }
+                    }
+                }
+                val location = BrowserLocations.find(target)
+                val floatingDirectory = if (fromDesktopLauncher)
+                    BrowserLocations.floatingDirectory(target, runtime.local) else null
                 val result = entry
                 val verifiedContainer = result != null && !result.metadata.isDirectory &&
                     !ArchiveFormats.isPackagedFormat(result.metadata.name, result.metadata.mimeType) &&
                     ArchiveFormats.isDefaultBrowsableArchive(result.metadata.name, result.metadata.mimeType) &&
-                    ContainerNavigation.verify(StorageRuntime.get(this), result)
-                val containerName = displayName?.takeIf { it.isNotBlank() } ?: result?.metadata?.name
+                    ContainerNavigation.verify(runtime, result)
+                val containerName = displayName?.takeIf { it.isNotBlank() } ?: location?.title ?: result?.metadata?.name
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     try {
                     when {
-                        BrowserLocations.owns(target) -> openFull(target)
+                        floatingDirectory != null -> openContainer(floatingDirectory, containerName)
+                        BrowserLocations.owns(target) -> {
+                            if (fromDesktopLauncher) error("Unknown InfiniFolder location")
+                            openFull(target)
+                        }
                         TermuxCommandLink.owns(target) -> TermuxCommandLink.launch(this, target) { finish() }
                         AppsUri.isAppUri(target) -> {
                             val packageName = AppsUri.getPackageName(target)
@@ -216,12 +246,22 @@ class HomeItemActivity : Activity(), com.infinifolder.viewer.StartupDispatcher {
             pendingContainer = uri
             pendingContainerName = displayName
             val theme = if (com.infinifolder.theme.ThemeManager.activeTheme.isDark) R.style.AppTheme_Dark else R.style.AppTheme
-            android.app.AlertDialog.Builder(android.view.ContextThemeWrapper(this, theme)).setTitle("Display over other apps")
+            val prompt = android.app.AlertDialog.Builder(android.view.ContextThemeWrapper(this, theme))
+                .setTitle("Display over other apps")
                 .setMessage("Allow InfiniFolder to open this container in a floating window?")
                 .setPositiveButton("Allow") { _, _ ->
-                    startActivityForResult(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")), 1)
-                }.setNegativeButton("Open in InfiniFolder") { _, _ -> openFull(uri) }
-                .setOnCancelListener { finish() }.show()
+                    startActivityForResult(Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, Uri.parse("package:$packageName")), OVERLAY_PERMISSION)
+                }
+                .setOnCancelListener { finish() }
+            if (fromDesktopLauncher) {
+                prompt.setNegativeButton("Cancel") { _, _ -> finish() }
+            } else {
+                prompt.setNegativeButton("Open in InfiniFolder") { _, _ ->
+                    startActivity(MainActivity.directoryIntent(this, uri))
+                    finish()
+                }
+            }
+            prompt.show()
         }
     }
     /** The resolved URL goes straight to its handler without constructing MainActivity. */
@@ -248,14 +288,25 @@ class HomeItemActivity : Activity(), com.infinifolder.viewer.StartupDispatcher {
         outState.putString("container", pendingContainer?.toString())
         outState.putString("container_name", pendingContainerName)
         outState.putBoolean("request_consumed", requestConsumed)
+        outState.putBoolean(EXTRA_FLOAT_BROWSER_LOCATION, fromDesktopLauncher)
     }
     @Deprecated("Android Activity result callback")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        pendingContainer?.let { if (Settings.canDrawOverlays(this)) openContainer(it, pendingContainerName) else openFull(it) }
+        if (requestCode != OVERLAY_PERMISSION) return
+        val uri = pendingContainer ?: return
+        if (Settings.canDrawOverlays(this)) openContainer(uri, pendingContainerName)
+        else finish()
     }
+
     companion object {
+        private const val OVERLAY_PERMISSION = 1
+        private const val EXTRA_FLOAT_BROWSER_LOCATION = "com.infinifolder.extra.FLOAT_BROWSER_LOCATION"
+
         fun intent(context: Context, uri: Uri) = Intent(context, HomeItemActivity::class.java)
             .setAction(MainActivity.ACTION_HOME_ITEM).setData(uri)
+
+        internal fun launcherIntent(context: Context, uri: Uri) =
+            intent(context, uri).putExtra(EXTRA_FLOAT_BROWSER_LOCATION, true)
     }
 }

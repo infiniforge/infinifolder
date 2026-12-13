@@ -415,3 +415,5 @@ ordering, partial remote listings, duplicate/case-varied names, picker creation 
 selection/expansion retention remain device checks.
 
 Callers can pass `preferredViewMode` (`LIST` or `ICON`) to set the floating browser's initial view; a missing/unknown flag uses its stored preference. The toggle remains available.
+
+List rows share one font-aware height across normal and virtualized listings in the main, floating and embedded browsers. Crossing the 48-entry virtualization threshold does not change spacing. Filename and metadata each occupy one line; long metadata is ellipsized.

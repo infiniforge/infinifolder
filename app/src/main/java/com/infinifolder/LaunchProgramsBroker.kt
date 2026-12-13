@@ -23,6 +23,7 @@ import com.infinifolder.model.ProviderResult
 import com.infinifolder.model.ResourceEntry
 import com.infinifolder.overlay.LauncherFileDrags
 import com.infinifolder.shortcut.ShortcutInfo
+import com.infinifolder.storage.ContainerLinksProvider
 import com.infinifolder.storage.LinkResolver
 import com.infinifolder.storage.StorageRuntime
 import com.infinifolder.storage.DiagnosticLog
@@ -71,7 +72,13 @@ internal class LaunchProgramsBroker(private val app: Context) {
         com.infinifolder.overlay.LauncherFileDrags.notifyHomeChanged()
     }
 
-    private data class InstalledApp(val packageName: String, val label: String, val category: String, val installedAt: Long)
+    private data class InstalledApp(
+        val packageName: String,
+        val label: String,
+        val category: String,
+        val installedAt: Long,
+        val isSystemPackage: Boolean,
+    )
     private data class Notice(val id: String, val packages: List<String>)
     private data class Checkpoint(val cutoff: Long, val pending: Notice?)
     private data class Snapshot(
@@ -159,6 +166,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
                     requireDesktopRoom(directory)
                     pinShortcut(args, directory).apply { putString("workspace", directory.fileName.toString()) }
                 }
+                "pin-folder-shortcut" -> synchronized(workspaceLock) { pinFolderShortcut(args) }
                 "remove-desktop-pin" -> synchronized(workspaceLock) {
                     removePin(requireNotNull(args.getString("entry")), requireNotNull(args.getString("targetUri")),
                         desktopDirectory(requireNotNull(args.getString("name"))))
@@ -603,25 +611,17 @@ internal class LaunchProgramsBroker(private val app: Context) {
 
     fun openSelection(source: Uri, mime: String): Bundle {
         val edit = mime == EDIT_DIRECTORY
-        val target = if (edit) source else resolveOpenTarget(source)
-        return Bundle().apply {
-            putInt("version", PROTOCOL_VERSION)
-            when {
-                !edit && AppsUri.isAppUri(target) -> {
-                    putString("package", requireNotNull(AppsUri.getPackageName(target)))
-                }
-                else -> {
-                    val intent = if (edit) {
-                        Intent(app, MainActivity::class.java)
-                            .setAction(MainActivity.ACTION_HOME_ITEM_IN_APP)
-                            .setData(source)
-                            .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-                    } else HomeItemActivity.intent(app, source)
-                    intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                    putParcelable("launch", pendingLaunch(intent))
-                }
+        if (edit) return activityLaunch(MainActivity.directoryIntent(app, source))
+        val target = resolveOpenTarget(source)
+        val packageName = if (AppsUri.isAppUri(target)) requireNotNull(AppsUri.getPackageName(target)) else null
+        if (packageName != null && packageName != app.packageName) {
+            return Bundle().apply {
+                putInt("version", PROTOCOL_VERSION)
+                putString("package", packageName)
             }
         }
+        val location = if (packageName == app.packageName) ContainerLinksProvider.ROOT else source
+        return activityLaunch(HomeItemActivity.launcherIntent(app, location).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
     }
 
     private fun pendingLaunch(intent: Intent): PendingIntent = PendingIntent.getActivity(
@@ -631,14 +631,17 @@ internal class LaunchProgramsBroker(private val app: Context) {
         PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE,
     )
 
-    private fun resolveOpenTarget(source: Uri): Uri {
+    private fun resolveOpenTarget(reference: Uri): Uri {
+        val source = StorageDocumentsProvider.resolveReference(app, reference)
+            ?: error("This shortcut's storage reference is unavailable")
         if (AppsUri.isAppUri(source)) return source
         val provider = StorageRuntime.get(app).provider
         val ref = provider.refForUri(source) ?: return source
         val entry = (provider.stat(ref) as? ProviderResult.Success)?.value ?: return source
         if (LinkResolver.kind(entry.metadata) == null) return source
         return when (val result = LinkResolver.resolve(provider, entry)) {
-            is ProviderResult.Success -> result.value.uri
+            is ProviderResult.Success -> StorageDocumentsProvider.resolveReference(app, result.value.uri)
+                ?: error("This shortcut's storage reference is unavailable")
             is ProviderResult.Failure -> throw IllegalArgumentException(result.message, result.cause)
             is ProviderResult.Unsupported -> error("This link cannot be opened")
         }
@@ -667,6 +670,27 @@ internal class LaunchProgramsBroker(private val app: Context) {
         return Bundle().apply {
             putString("entry", name)
             putString("targetUri", targetUri)
+        }
+    }
+
+    private fun pinFolderShortcut(args: Bundle): Bundle {
+        val source = Uri.parse(requireNotNull(args.getString("source")))
+        val label = requireNotNull(args.getString("label"))
+        val icon = args.getString("icon")
+        require(args.getString("package") == app.packageName &&
+            source.scheme == "content" && source.authority == StorageDocumentsProvider.AUTHORITY &&
+            label.length in 1..200 && (icon?.length ?: 0) <= 48 * 1024
+        ) { "Invalid InfiniFolder shortcut" }
+
+        val directory = desktopDirectory(activeDesktop(desktopRoot()))
+        val created = createFileShortcut(
+            source, local.uriFor(directory.toFile()), allowAncestor = true, pinnedLabel = label, pinnedIcon = icon,
+        ) { requireDesktopRoom(directory) }
+        return Bundle().apply {
+            putString("workspace", directory.fileName.toString())
+            putString("entry", created.metadata.name)
+            putString("targetUri", readShortcut(StorageRuntime.get(app).provider, created)?.targetUri
+                ?: error("The new shortcut could not be read"))
         }
     }
 
@@ -700,7 +724,9 @@ internal class LaunchProgramsBroker(private val app: Context) {
         require(entryName == Path.of(entryName).fileName.toString() &&
             entryName.endsWith(".iflink", ignoreCase = true)) { "Invalid pinned link entry" }
         val expectedTarget = Uri.parse(targetUri)
-        require(AppsUri.isAppUri(expectedTarget)) { "Invalid pinned link target" }
+        require(!expectedTarget.scheme.isNullOrBlank() && (desktop != null || AppsUri.isAppUri(expectedTarget))) {
+            "Invalid pinned link target"
+        }
         val root = desktop ?: dockRoot()
         val path = root.resolve(entryName).normalize()
         check(path.parent == root) { "Pinned link entry must be inside its managed directory" }
@@ -871,17 +897,19 @@ internal class LaunchProgramsBroker(private val app: Context) {
             val link = if (filename.endsWith(".iflink", ignoreCase = true) && Files.isRegularFile(file, NOFOLLOW_LINKS))
                 runCatching { readBounded(file, FileShortcut.MAX_BYTES)?.let(ShortcutInfo::fromJson) }.getOrNull()
             else null
+            val legacyFolder = legacyDesktopFolderTarget(filename, link)
             val target = link?.targetUri?.let(Uri::parse)
             val pkg = when {
-                target == null -> null
-                AppsUri.isAppUri(target) -> AppsUri.getPackageName(target)
+                legacyFolder != null || target == null -> null
+                AppsUri.isAppUri(target) -> AppsUri.getPackageName(target)?.takeUnless { it == app.packageName }
                 else -> null
             }
             Bundle().apply {
                 putString("name", filename)
                 putString("label", link?.displayNameOverride?.take(200)?.takeIf(String::isNotBlank) ?: filename)
                 putString("mime", com.infinifolder.mime.MimeRegistry.guess(filename))
-                putBoolean("folder", Files.isDirectory(file, NOFOLLOW_LINKS) || link?.targetIsDirectory == true)
+                putBoolean("folder", Files.isDirectory(file, NOFOLLOW_LINKS) || link?.targetIsDirectory == true ||
+                    legacyFolder != null)
                 putBoolean("isLink", Files.isSymbolicLink(file) || ShortcutInfo.isShortcut(
                     filename, com.infinifolder.mime.MimeRegistry.guess(filename)))
                 putString("package", pkg)
@@ -951,7 +979,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
         val directory = desktopDirectory(requireNotNull(args.getString("name")))
         val source = Uri.parse(requireNotNull(args.getString("uri")))
         val target = local.uriFor(directory.toFile())
-        val created = createFileShortcut(source, target) { requireDesktopRoom(directory) }
+        val created = createFileShortcut(source, target, allowAncestor = true) { requireDesktopRoom(directory) }
         LauncherFileDrags.notifyHomeChanged()
         return Bundle().apply { putString("entry", created.metadata.name) }
     }
@@ -1015,12 +1043,31 @@ internal class LaunchProgramsBroker(private val app: Context) {
         desktopObserverHandler.removeCallbacks(refreshObservedDesktop)
     }
 
+    private fun legacyDesktopFolderTarget(filename: String, link: ShortcutInfo?): Uri? {
+        // Older pins stored the shortcut publisher's package instead of the storage destination.
+        val location = BrowserLocations.forKey("internal_shared") ?: return null
+        if (link?.displayNameOverride != location.title ||
+            link.targetUri != AppsUri.appUri(app.packageName, "").toString()
+        ) return null
+        val stem = "${location.title} (${app.packageName})"
+        val name = filename.removeSuffix(".iflink")
+        val suffix = name.removePrefix("$stem (").removeSuffix(")")
+        if (name != stem && (suffix.toIntOrNull()?.let { it >= 2 && name == "$stem ($it)" } != true)) return null
+        return local.rootUri
+    }
+
     private fun openDesktopEntry(args: Bundle): Bundle {
         val directory = desktopDirectory(requireNotNull(args.getString("name")))
         val filename = args.getString("entry")
-        if (filename == null) return openSelection(local.uriFor(directory.toFile()), EDIT_DIRECTORY)
+        if (filename == null) return openSelection(local.uriFor(directory.toFile()), "")
         val entryPath = desktopChild(directory, filename)
         val source = local.uriFor(entryPath.toFile())
+        if (filename.endsWith(".iflink") && Files.isRegularFile(entryPath, NOFOLLOW_LINKS)) {
+            val shortcut = runCatching {
+                readBounded(entryPath, FileShortcut.MAX_BYTES)?.let(ShortcutInfo::fromJson)
+            }.getOrNull()
+            legacyDesktopFolderTarget(filename, shortcut)?.let { return openSelection(it, "") }
+        }
         val target = resolveOpenTarget(source)
         if (AppsUri.isAppUri(target)) {
             StorageRuntime.get(app).provider.refForUri(target)?.let { ResourceUsageHistory.record(app, it) }
@@ -1486,8 +1533,11 @@ internal class LaunchProgramsBroker(private val app: Context) {
 
     /** Publish a durable .iflink in a Folder-owned directory. */
     private fun createFileShortcut(
-        source: Uri,
+        reference: Uri,
         destination: Uri,
+        allowAncestor: Boolean = false,
+        pinnedLabel: String? = null,
+        pinnedIcon: String? = null,
         beforeCreate: () -> Unit = {},
     ): ResourceEntry {
         val provider = StorageRuntime.get(app).provider
@@ -1501,6 +1551,8 @@ internal class LaunchProgramsBroker(private val app: Context) {
         }
         require(parentEntry.metadata.isDirectory) { "The drop destination is not a folder." }
 
+        val source = StorageDocumentsProvider.resolveReference(app, reference)
+            ?: error("This item's storage reference is unavailable.")
         val original = provider.refForUri(source)?.let { ref ->
             when (val result = provider.stat(ref)) {
                 is ProviderResult.Success -> result.value
@@ -1515,37 +1567,43 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 is ProviderResult.Unsupported -> error("InfiniFolder cannot resolve this link.")
             }
         }
-        val targetUri = resolved?.uri ?: source
-        val label = resolved?.name?.takeIf { it.isNotBlank() }
-            ?: original?.metadata?.name?.takeIf { it.isNotBlank() }
-            ?: source.lastPathSegment?.takeIf { it.isNotBlank() }
+        val targetUri = StorageDocumentsProvider.resolveReference(app, resolved?.uri ?: original?.uri ?: source)
+            ?: error("This shortcut's storage reference is unavailable.")
+        val browserLocation = BrowserLocations.find(targetUri)
+        val targetEntry = if (resolved == null) original else resolved.entry
+        val label = pinnedLabel ?: resolved?.name?.takeIf { it.isNotBlank() }
+            ?: browserLocation?.title
+            ?: targetEntry?.metadata?.name?.takeIf { it.isNotBlank() }
+            ?: targetUri.lastPathSegment?.takeIf { it.isNotBlank() }
             ?: "Item"
-        val targetEntry = resolved?.entry ?: original
         val shortcut = FileShortcut(
             targetUri = targetUri.toString(),
             displayName = label,
-            mimeType = resolved?.mime ?: targetEntry?.metadata?.mimeType ?: "application/octet-stream",
-            targetIsDirectory = targetEntry?.metadata?.isDirectory == true,
+            mimeType = if (browserLocation != null) "vnd.android.document/directory"
+                else resolved?.mime ?: targetEntry?.metadata?.mimeType ?: "application/octet-stream",
+            targetIsDirectory = browserLocation != null || targetEntry?.metadata?.isDirectory == true,
         )
         if (targetEntry?.metadata?.isDirectory == true && local.refForUri(targetUri) != null &&
             local.refForUri(destination) != null
         ) {
             val sourceFolder = local.fileFor(targetUri).toPath().toRealPath()
             val destinationFolder = local.fileFor(destination).toPath().toRealPath()
-            check(!destinationFolder.startsWith(sourceFolder)) {
+            check(destinationFolder != sourceFolder && (allowAncestor || !destinationFolder.startsWith(sourceFolder))) {
                 "A folder cannot contain a link to itself or one of its parent folders."
             }
         }
 
-        val existingEntries = when (val result = provider.list(parent)) {
-            is ProviderResult.Success -> result.value
-            is ProviderResult.Failure -> throw IOException(result.message, result.cause)
-            is ProviderResult.Unsupported -> error("InfiniFolder cannot list the destination folder.")
+        if (pinnedLabel == null) {
+            val existingEntries = when (val result = provider.list(parent)) {
+                is ProviderResult.Success -> result.value
+                is ProviderResult.Failure -> throw IOException(result.message, result.cause)
+                is ProviderResult.Unsupported -> error("InfiniFolder cannot list the destination folder.")
+            }
+            existingEntries.firstOrNull { entry ->
+                entry.metadata.name.endsWith(".iflink", ignoreCase = true) && !entry.metadata.isDirectory &&
+                    readShortcut(provider, entry)?.targetUri == shortcut.targetUri
+            }?.let { return it }
         }
-        existingEntries.firstOrNull { entry ->
-            entry.metadata.name.endsWith(".iflink", ignoreCase = true) && !entry.metadata.isDirectory &&
-                readShortcut(provider, entry)?.targetUri == shortcut.targetUri
-        }?.let { return it }
 
         beforeCreate()
         val filename = uniqueLinkName(local.fileFor(destination).toPath(), safeLinkFileName(label))
@@ -1557,7 +1615,9 @@ internal class LaunchProgramsBroker(private val app: Context) {
         try {
             when (val result = provider.openWrite(created.ref)) {
                 is ProviderResult.Success -> result.value.use { stream ->
-                    stream.write(shortcut.encode().toByteArray(Charsets.UTF_8))
+                    val encoded = shortcut.encode()
+                    val payload = if (pinnedIcon == null) encoded else JSONObject(encoded).put("iconBase64", pinnedIcon).toString(2)
+                    stream.write(payload.toByteArray(Charsets.UTF_8))
                     stream.flush()
                 }
                 is ProviderResult.Failure -> throw IOException(result.message, result.cause)
@@ -1775,11 +1835,12 @@ internal class LaunchProgramsBroker(private val app: Context) {
         check(installed.keys.all { it in current.locations }) { "Programs changed during sync. Try again." }
 
         val newPackages = if (previous == null || cutoff < previous.cutoff) emptyList()
-            else installed.values.filter { it.installedAt > previous.cutoff && it.installedAt <= cutoff }
-                .map { it.packageName }
+            else installed.values.filter { item ->
+                !item.isSystemPackage && item.installedAt > previous.cutoff && item.installedAt <= cutoff
+            }.map { it.packageName }
         val pendingPackages = (previous?.pending?.packages.orEmpty() + newPackages)
             .distinct()
-            .filter { it in installed }
+            .filter { installed[it]?.isSystemPackage == false }
         val pending = if (pendingPackages.isEmpty()) null
             else Notice(previous?.pending?.id ?: UUID.randomUUID().toString(), pendingPackages)
         val checkpoint = Checkpoint(maxOf(cutoff, previous?.cutoff ?: cutoff), pending)
@@ -1803,20 +1864,40 @@ internal class LaunchProgramsBroker(private val app: Context) {
         val packages = if (Build.VERSION.SDK_INT >= 33) pm.getInstalledPackages(PackageManager.PackageInfoFlags.of(0))
             else @Suppress("DEPRECATION") pm.getInstalledPackages(0)
         check(packages.isNotEmpty()) { "Android did not return an installed app inventory" }
+        val launcherIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val launcherActivities = if (Build.VERSION.SDK_INT >= 33) {
+            pm.queryIntentActivities(launcherIntent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentActivities(launcherIntent, 0)
+        }
+        val launcherPackages = launcherActivities.mapNotNullTo(mutableSetOf()) { activity ->
+            activity.activityInfo?.takeIf { it.exported }?.packageName
+        }
+        val systemFlags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
         return packages.mapNotNull { pkg ->
             val info = requireNotNull(pkg.applicationInfo) { "Android returned incomplete package information" }
-            if (info.flags and (ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP) != 0) {
+            val isSystemPackage = info.flags and systemFlags != 0
+            if (isSystemPackage && (pkg.packageName !in launcherPackages || !isGoogleAppPackage(pkg.packageName))) {
                 return@mapNotNull null
             }
             val category = AppCategories.categorize(
                 info.category,
                 info.flags and ApplicationInfo.FLAG_IS_GAME != 0,
-                info.flags and ApplicationInfo.FLAG_SYSTEM != 0,
+                isSystemFlag = false,
             )
             val name = runCatching { info.loadLabel(pm).toString() }.getOrNull()
                 ?.takeUnless(String::isBlank) ?: pkg.packageName
-            pkg.packageName to InstalledApp(pkg.packageName, name.take(MAX_LABEL_LENGTH), category, pkg.firstInstallTime)
+            pkg.packageName to InstalledApp(
+                pkg.packageName, name.take(MAX_LABEL_LENGTH), category, pkg.firstInstallTime, isSystemPackage,
+            )
         }.toMap()
+    }
+
+    private fun isGoogleAppPackage(packageName: String): Boolean = when (packageName) {
+        // Chrome and the Play Store also use package names outside com.google.
+        "com.android.chrome", "com.android.vending", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary" -> true
+        else -> packageName.startsWith("com.google.")
     }
 
     private fun scan(root: Path, desktop: Path): Snapshot {

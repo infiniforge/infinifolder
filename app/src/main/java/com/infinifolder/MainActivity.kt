@@ -37,6 +37,7 @@ import android.content.ClipboardManager
 import android.os.PersistableBundle
 import java.util.Locale
 import java.util.UUID
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
@@ -98,6 +99,7 @@ import com.infinifolder.webdav.WebDavUri
 import com.infinifolder.shortcut.ShortcutInfo
 import com.infinifolder.storage.ContainerUris
 import com.infinifolder.storage.ContainerLinksProvider
+import com.infinifolder.storage.RecentExternalLinksProvider
 import com.infinifolder.shortcut.WebMetadataResolver
 import java.io.File
 import com.infinifolder.model.*
@@ -212,6 +214,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
         const val NOTIFICATION_ID_MOUNTED_BLOCKED = 3001
         const val ACTION_HOME_ITEM = "com.infinifolder.action.OPEN_HOME_ITEM"
         const val ACTION_HOME_ITEM_IN_APP = "com.infinifolder.action.OPEN_HOME_ITEM_IN_APP"
+        private const val ACTION_OPEN_BROWSER_DIRECTORY = "com.infinifolder.action.OPEN_BROWSER_DIRECTORY"
+
         const val ACTION_MOVE_SEARCH_RESULT = "com.infinifolder.action.MOVE_SEARCH_RESULT"
         const val ACTION_OVERLAY_SHOW_PROPERTIES = "com.infinifolder.action.OVERLAY_SHOW_PROPERTIES"
         const val ACTION_OVERLAY_OPEN_LINK_IN_SCRIBE = "com.infinifolder.action.OVERLAY_OPEN_LINK_IN_SCRIBE"
@@ -222,6 +226,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
         const val ACTION_OVERLAY_ADD_TO_HOME = "com.infinifolder.action.OVERLAY_ADD_TO_HOME"
         const val ACTION_OVERLAY_QUEUE_AUDIO = "com.infinifolder.action.OVERLAY_QUEUE_AUDIO"
         const val EXTRA_MOVE_SOURCE_PARENT = "com.infinifolder.extra.MOVE_SOURCE_PARENT"
+
+        internal fun directoryIntent(context: Context, uri: Uri) =
+            Intent(context, MainActivity::class.java).setAction(ACTION_OPEN_BROWSER_DIRECTORY).setData(uri)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
 
         private var applicationStorage: StorageProvider? = null
         fun resourceRef(uri: Uri): ResourceRef = applicationStorage?.refForUri(uri)
@@ -736,7 +744,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
         // A VIEW request is the launch destination. Restoring the previous
         // browser location here can race the request and leave an external item
         // sitting behind the saved location (often the pin board).
-        if (!isExternalResourceRequest(intent)) {
+        val expandingDirectory = intent.action == ACTION_OPEN_BROWSER_DIRECTORY && intent.data != null &&
+            intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
+        if (!isExternalResourceRequest(intent) && !expandingDirectory) {
             val saved = savedInstanceState?.getStringArrayList("history")?.map(Uri::parse)
             if (!saved.isNullOrEmpty()) {
                 history.addAll(saved)
@@ -931,26 +941,42 @@ open class MainActivity : Activity(), DebugDumpObserver {
             target?.let { startActivity(HomeItemActivity.intent(this, it)) }
             return
         }
-        if (request?.action != ACTION_HOME_ITEM_IN_APP) return
-        val uri = request.data ?: return
+        if (request == null) return
+        val openDirectory = request.action == ACTION_OPEN_BROWSER_DIRECTORY
+        if (!openDirectory && request.action != ACTION_HOME_ITEM_IN_APP) return
+        val reference = request.data ?: return
         request.action = null
+        if (openDirectory) {
+            // A queued openRoot() may still be preparing the previous location.
+            loadGeneration++
+            accessRequestGeneration++
+        }
         val generation = ++browserNavigationGeneration
         io.execute {
             try {
-                val entry = provider.refForUri(uri)?.let { (provider.stat(it) as? ProviderResult.Success)?.value }
+                val uri = StorageDocumentsProvider.resolveReference(this, reference)
+                    ?: throw java.io.IOException("This folder reference is unavailable")
+                val browserPage = BrowserLocations.owns(uri) || uri == ContainerLinksProvider.ROOT
+                val result = if (browserPage) null else provider.refForUri(uri)?.let(provider::stat)
+                val entry = (result as? ProviderResult.Success)?.value
+                if (openDirectory && !browserPage && entry?.metadata?.isDirectory != true) {
+                    val failure = result as? ProviderResult.Failure
+                    throw java.io.IOException(failure?.message ?: "This folder is unavailable", failure?.cause)
+                }
+                val directory = entry?.takeIf { it.metadata.isDirectory }
+                val name = directory?.let { it.metadata.name.ifBlank { displayNameFor(it.uri) ?: "Folder" } }
+                val route = if (directory != null && name != null) {
+                    externalAbsoluteBreadcrumbRoute(directory.uri, name, directory)
+                } else null
                 runOnUiThread {
                     if (isFinishing || isDestroyed || generation != browserNavigationGeneration) return@runOnUiThread
                     when {
-                        entry == null -> openContainerLinkUri(uri, null, requireContainer = false, origin = LinkNavigationOrigin.VIRTUAL_ROOT)
-                        entry.metadata.isDirectory -> {
-                            val name = entry.metadata.name.ifBlank { displayNameFor(entry.uri) ?: "Folder" }
-                            navigateToAbsoluteLocation(
-                                entry.uri,
-                                externalAbsoluteBreadcrumbRoute(entry.uri, name, entry),
-                                name,
-                            )
-                        }
-                        else -> open(entry)
+                        uri == ContainerLinksProvider.ROOT -> showHomeRoot()
+                        browserPage -> openBrowserLocation(uri)
+                        directory != null && route != null && name != null ->
+                            navigateToAbsoluteLocation(directory.uri, route, name)
+                        entry != null -> open(entry)
+                        else -> openContainerLinkUri(uri, null, requireContainer = false, origin = LinkNavigationOrigin.VIRTUAL_ROOT)
                     }
                 }
             } catch (error: Exception) {
@@ -4736,9 +4762,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
             when (val parent = provider.parent(ref)) {
                 is ProviderResult.Success -> {
                     val parentRef = parent.value ?: break
+                    val parentEntry = (provider.stat(parentRef) as? ProviderResult.Success)?.value ?: break
+                    if (sameResourceUri(parentEntry.uri, cursorUri)) break
                     ref = parentRef
-                    val parentEntry = (provider.stat(parentRef) as? ProviderResult.Success)?.value
-                    cursorUri = parentEntry?.uri ?: runCatching { Uri.parse(parentRef.documentId) }.getOrDefault(cursorUri)
+                    cursorUri = parentEntry.uri
                     firstEntry = parentEntry
                 }
                 else -> break
@@ -4783,7 +4810,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
         history.clear()
         historyNames.clear()
         val crumbs = route.ifEmpty { listOf(uri to fallbackName) }.toMutableList()
-        if (!sameResourceUri(crumbs.last().first, uri)) crumbs += uri to fallbackName
+        if (sameResourceUri(crumbs.last().first, uri)) {
+            crumbs[crumbs.lastIndex] = uri to crumbs.last().second
+        } else crumbs += uri to fallbackName
         history.addAll(crumbs.map { it.first })
         historyNames.addAll(crumbs.map { it.second })
         current = null
@@ -4959,15 +4988,26 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 breadcrumb.addView(virtualRootCrumb(homePage == "root"))
                 if (homePage == "internal_shared") {
                     breadcrumb.addView(crumbText("›", setTextColorForTheme(), false))
-                    breadcrumb.addView(crumbText("Internal shared storage", setTextColorForTheme(), true) { showInternalShared() })
+                    breadcrumb.addView(crumbText("Internal shared storage", setTextColorForTheme(), true) { showInternalShared() }
+                        .apply { setOnLongClickListener { BreadcrumbClipboard.copy(this@MainActivity, localProvider, localProvider.rootUri) } })
                 }
                 if (homePage == "application_public") {
                     breadcrumb.addView(crumbText("›", setTextColorForTheme(), false))
-                    breadcrumb.addView(crumbText("Application public", setTextColorForTheme(), true) { showApplicationPublic() })
+                    breadcrumb.addView(crumbText("Application public", setTextColorForTheme(), true) { showApplicationPublic() }
+                        .apply {
+                            BrowserLocations.uri("application_public")?.let { uri ->
+                                setOnLongClickListener { BreadcrumbClipboard.copy(this@MainActivity, localProvider, uri) }
+                            }
+                        })
                 }
                 if (homePage == "external_link_history") {
                     breadcrumb.addView(crumbText("›", setTextColorForTheme(), false))
-                    breadcrumb.addView(crumbText("Recent external links", setTextColorForTheme(), true) { showExternalLinkHistory() })
+                    breadcrumb.addView(crumbText("Recent external links", setTextColorForTheme(), true) { showExternalLinkHistory() }
+                        .apply {
+                            setOnLongClickListener {
+                                BreadcrumbClipboard.copy(this@MainActivity, localProvider, RecentExternalLinksProvider.ROOT)
+                            }
+                        })
                 }
                 renderTree()
                 return
@@ -4988,6 +5028,14 @@ open class MainActivity : Activity(), DebugDumpObserver {
                         "Recent external links" -> showExternalLinkHistory()
                         else -> showInternalShared()
                     }
+                }.apply {
+                    val uri = when (prefix) {
+                        "Application public" -> BrowserLocations.uri("application_public")
+                        "Installed Applications" -> AppsUri.ROOT_URI
+                        "Recent external links" -> RecentExternalLinksProvider.ROOT
+                        else -> localProvider.rootUri
+                    }
+                    uri?.let { setOnLongClickListener { _ -> BreadcrumbClipboard.copy(this@MainActivity, localProvider, it) } }
                 })
             }
             if (history.isNotEmpty()) breadcrumb.addView(crumbText("›", setTextColorForTheme(), false))
@@ -5542,7 +5590,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 }
                 val columns = if (grid) FileViewGrid.columns(availableWidth, iconSizeDp, viewMode == BrowserViewMode.STAGGERED) else 1
                 val cellHeight = when {
-                    !grid -> dp(88)
+                    !grid -> FileEntryCard.listRowHeightPx(this)
                     viewMode == BrowserViewMode.STAGGERED -> FileViewGrid.staggeredRowHeightPx(iconSizeDp, resources.displayMetrics.density)
                     else -> dp(iconSizeDp + 48)
                 }
@@ -8662,7 +8710,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
                         release()
                         if (!moved && !dragging) {
                             if (armed) {
-                                if (!AppsUri.isAppsUri(destination)) showContainerPinMenu(entry, destination)
+                                if (AppsUri.isAppsUri(destination)) BreadcrumbClipboard.copy(this@MainActivity, localProvider, destination)
+                                else showContainerPinMenu(entry, destination)
                             } else view.performClick()
                         }
                     }
@@ -9212,7 +9261,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 ?.takeIf { AppsUri.isAppUri(it) }
         }
         val programPackage = programUri?.let { AppsUri.getPackageName(it) }
-        val actions = mutableListOf(if (pin.container) "Open container" else "Open", if (saved != null) "Unpin" else "Pin to top")
+        val actions = mutableListOf(if (pin.container) "Open container" else "Open", "Copy path",
+            if (saved != null) "Unpin" else "Pin to top")
         if (saved != null) {
             actions.add(1, "Properties")
             if (pinBoard.contains(entry.uri)) actions.add(1, "Rename")
@@ -9232,6 +9282,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         showGroupedMenuDialog(pin.name, groups = listOf(actions)) { action ->
             when (action) {
                 "Open", "Open container" -> openPinnedContainer(pin)
+                "Copy path" -> BreadcrumbClipboard.copy(this, localProvider, destination)
                 "Rename" -> renameEntry(pin.entry)
                 "Properties" -> showPropertiesDialog(pin.entry)
                 "Link properties" -> showPropertiesDialog(pin.entry)
@@ -10839,6 +10890,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             )),
             submenu("Settings", listOf(
                 appearanceMenu("Appearance and themes"),
+                action("Background operation access…") { BackgroundAccess.maybePrompt(this, force = true) },
                 action("Floating and embedded defaults…") { showBrowserDefaultsDialog() },
                 action("MIME and URI icon registry…") { startActivity(Intent(this, com.infinifolder.preview.IconRegistryEditorActivity::class.java)) },
                 action("Browse icon themes…") { showIconThemeDialog() },
@@ -16415,6 +16467,15 @@ open class MainActivity : Activity(), DebugDumpObserver {
             } catch (error: Exception) {
                 com.infinifolder.storage.DiagnosticLog.record("browser.icon-registry.check-failed", error = error)
             }
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && browserResumed && !forwardingHomeShortcut && !desktopTransferOnly &&
+            !embeddedActionOverlay && ::root.isInitialized && root.visibility == View.VISIBLE &&
+            ::shared.isInitialized && !waitingForStorageAccess && !isExternalResourceRequest(intent)) {
+            BackgroundAccess.maybePrompt(this)
         }
     }
 

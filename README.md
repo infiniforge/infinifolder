@@ -160,3 +160,7 @@ Debug builds share [standard screenshot/log export actions](docs/debug-actions.m
 Version 0.1.18 pins Store's [remote connection keep-alives](docs/network-keepalive.md)
 for SFTP, idle FTP/FTPS, SMB share access and WebDAV. Companion apps receive
 this behavior through the installed Folder service and InfiniSelect.
+
+Version 0.1.19 fixes [7z metadata browsing and decoder bookkeeping limits](docs/archive-decoder-memory.md), including archive reads requested by other apps through InfiniSelect.
+
+Version 0.1.20 expands the bounded archive decoder allowance for 96/128 MiB dictionaries, fixes embedded long-press file targeting and menu anchors, and offers optional [background operation access](docs/embedded-browser-background.md).

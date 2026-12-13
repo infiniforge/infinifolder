@@ -297,7 +297,7 @@ class ArchiveStorageTest {
     }
 
     @Test
-    fun testSftpStreamResolverForRemoteZip() {
+    fun testSftpRangeResolverForRemoteZip() {
         val zipFile = tempFolder.newFile("remote.zip")
         ZipArchiveOutputStream(zipFile).use { zos ->
             val e = ZipArchiveEntry("server/config.json")
@@ -315,10 +315,14 @@ class ArchiveStorageTest {
         val sftpUri = TestUri("sftp://my-server-uuid/home/user/remote.zip")
 
         provider.streamResolver = { uri ->
-            if (uri.toString() == sftpUri.toString()) zipFile.inputStream() else null
+            error("Indexed remote ZIP metadata opened a sequential source")
         }
         provider.metadataResolver = { uri ->
             if (uri.toString() == sftpUri.toString()) Pair(zipFile.length(), zipFile.lastModified()) else null
+        }
+        provider.deviceResolver = { uri, writable ->
+            check(!writable)
+            if(uri.toString()==sftpUri.toString())FileBlockDevice(java.io.RandomAccessFile(zipFile,"r"),true) else null
         }
 
         val tree = provider.getArchiveTree(sftpUri)
@@ -337,15 +341,13 @@ class ArchiveStorageTest {
         val provider = ArchiveStorageProvider(context = createMockContext(), customCacheDir = cache)
         val source = TestUri("sftp://test-host/images/large.vdi")
         val sourceSize = 20L * 1024 * 1024 * 1024
-        val streamingLimit = 512L * 1024 * 1024
         var greatestRead = 0L
         var opened = 0
         var closed = 0
         provider.streamResolver = {
             opened++
-            // Generate bytes lazily: the old empty stream only exercised malformed-input
-            // handling. Stream-only scratch staging now enforces its limit as bytes arrive;
-            // a native range device must not be rejected just because it exceeds that limit.
+            // A metadata request must reject this stream-only indexed image before
+            // consuming bytes or attempting to manufacture a full seekable copy.
             object : java.io.InputStream() {
                 var position = 0L
                 var isClosed = false
@@ -367,10 +369,10 @@ class ArchiveStorageTest {
         }
         provider.metadataResolver = { Pair(sourceSize, 1700000000000L) }
         val error = assertThrows(java.io.IOException::class.java) { provider.getArchiveTree(source) }
-        assertTrue(error.message, error.message.orEmpty().contains("512 MB streaming limit"))
+        assertTrue(error.message, error.message.orEmpty().contains("range"))
         assertTrue(error.message.orEmpty().contains("large.vdi"))
-        assertTrue(greatestRead > streamingLimit)
-        assertTrue("Bounded read: $greatestRead", greatestRead <= streamingLimit + 65536)
+        assertEquals("Stream-only image must not be downloaded to inspect metadata",0L,greatestRead)
+        assertEquals("Indexed source must fail before opening the stream",0,opened)
         assertEquals("All opened streams closed", opened, closed)
         assertTrue("Partial scratch image removed", cache.walkTopDown().none { it.isFile })
     }

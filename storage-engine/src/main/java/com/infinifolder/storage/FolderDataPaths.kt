@@ -33,7 +33,12 @@ internal object FolderDataPaths {
 
     private fun prepare(legacy: File, target: File): File {
         migrate(legacy, target)
-        if (!target.exists()) target.mkdirs()
+        // Recheck on every access: this user-visible disposable directory can
+        // be removed while the provider graph remains alive.
+        if (!target.isDirectory && !target.mkdirs() && !target.isDirectory) {
+            DiagnosticLog.record("archive.cache.root-create-failed", "exists=${target.exists()} freeBytes=${target.parentFile?.usableSpace}")
+            throw java.io.IOException("Cannot recreate infini/folder/cache. Check storage access and available space, then retry.")
+        }
         return target
     }
 

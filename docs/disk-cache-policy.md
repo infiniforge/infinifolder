@@ -50,3 +50,9 @@ On 2026-11-01 the user confirmed LRU eviction under cache pressure, active-file 
 Default expiry is **6 hours since last use**, separately configurable under Settings → Disk cache (0 disables time-based expiry). Idle entries expire during startup, cache allocation/reuse and a 15-minute sweep while the process is alive. An app that is not running does not wake just to clean cache; startup performs cleanup. Releasing an active lease marks its last-use time. Active leases never expire.
 
 External editing now uses a dedicated durable working-copy/session path rather than editing immutable cached snapshots. These unfinished copies do not expire or participate in LRU eviction; see [external edit checks](external-edit-writeback.md).
+
+Cache allocation recreates a removed disposable cache root while the process remains alive. Failed root/entry creation records filesystem free space; this is distinct from budget exhaustion. Idle completed copies remain eligible for LRU eviction before capacity errors, while active leases and unfinished edits remain protected.
+
+Validation (2026-12-04): `./build.sh --max-workers=1 --console=plain` passed. `python3 scripts/verify-disk-cache-runtime.py` reproduced the old APK’s “Cannot create cache entry” after removal of its isolated cache root. The repaired APK passed root recovery, unchanged idle eviction under pressure, active reservation protection and incomplete-stage cleanup on Android ART. This does not establish what removed the root in the user report; entry-creation failures now log free space and accounting.
+
+The user-visible archive directory `infini/folder/cache/` is checked on every archive-cache access. If removed, Folder recreates it with any missing parents. A blocking file or unavailable storage produces a visible retryable error rather than returning an unusable directory.

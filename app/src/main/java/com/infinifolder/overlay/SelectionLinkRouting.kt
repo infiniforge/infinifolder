@@ -16,6 +16,10 @@ internal object SelectionLinkRouting {
         URI_HANDLER,
     }
 
+    /** An explicit document-selection request belongs to the client, before resolving any target. */
+    fun selectDocument(original: ResourceEntry, requested: Boolean): Boolean =
+        requested && LinkResolver.kind(original.metadata) == LinkKind.SHORTCUT
+
     fun action(uri: Uri, target: ResourceEntry?): Action =
         when {
             target == null || AppsUri.isAppUri(uri) || TermuxCommandLink.owns(uri) ->

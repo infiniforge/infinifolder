@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.text.InputType
 import android.view.Gravity
+import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -12,7 +13,6 @@ import android.view.ViewGroup
 import android.view.ViewTreeObserver
 import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
-import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -25,6 +25,7 @@ import android.graphics.Canvas
 import android.graphics.Rect
 import android.graphics.drawable.GradientDrawable
 import android.content.res.ColorStateList
+import androidx.core.view.SoftwareKeyboardControllerCompat
 import com.infinifolder.DesktopTransferRequests
 import com.infinifolder.archive.ArchiveFormats
 import com.infinifolder.archive.ArchiveUri
@@ -61,7 +62,6 @@ internal class StorageSearch(private val runtime: StorageRuntime) {
     fun search(
         rootUri: Uri,
         query: String,
-        forceCaseSensitive: Boolean,
         traverseContainers: Boolean,
         cancelled: AtomicBoolean,
         onProgress: (folders: Int, entries: Int) -> Unit = { _, _ -> },
@@ -86,10 +86,6 @@ internal class StorageSearch(private val runtime: StorageRuntime) {
                 checkCancelled()
                 val folder = queue.removeFirst()
                 foldersVisited++
-                val caseSensitive = when (val result = runtime.provider.fileSystemInfo(folder.ref)) {
-                    is ProviderResult.Success -> result.value.caseSensitive ?: true
-                    else -> true // Unknown providers use exact matching rather than hiding case variants.
-                }
                 val children = when (val listing = runtime.provider.list(folder.ref)) {
                     is ProviderResult.Success -> listing.value
                     else -> {
@@ -103,9 +99,8 @@ internal class StorageSearch(private val runtime: StorageRuntime) {
                     entriesVisited++
                     val name = entry.metadata.name
                     val linkDisplayName = readShortcutDisplayName(entry)
-                    val effectiveCaseSensitive = forceCaseSensitive || caseSensitive
-                    val matches = nameMatches(name, query, effectiveCaseSensitive) ||
-                        (linkDisplayName != null && nameMatches(linkDisplayName, query, effectiveCaseSensitive))
+                    val matches = nameMatches(name, query) ||
+                        (linkDisplayName != null && nameMatches(linkDisplayName, query))
                     if (matches) hits += StorageSearchHit(entry, folder.uri, folder.path, linkDisplayName)
 
                     if (entry.metadata.isDirectory && !entry.metadata.isSymbolicLink) {
@@ -159,8 +154,8 @@ internal class StorageSearch(private val runtime: StorageRuntime) {
     }
 
     /** Plain text matches anywhere; `*` switches to a whole-name wildcard pattern. */
-    private fun nameMatches(value: String, query: String, caseSensitive: Boolean): Boolean {
-        if (!query.contains('*')) return value.contains(query, ignoreCase = !caseSensitive)
+    private fun nameMatches(value: String, query: String): Boolean {
+        if (!query.contains('*')) return value.contains(query, ignoreCase = true)
         var valueIndex = 0
         var patternIndex = 0
         var lastStar = -1
@@ -170,7 +165,7 @@ internal class StorageSearch(private val runtime: StorageRuntime) {
                 lastStar = patternIndex++
                 retryValueIndex = valueIndex
             } else if (patternIndex < query.length &&
-                value[valueIndex].equals(query[patternIndex], ignoreCase = !caseSensitive)) {
+                value[valueIndex].equals(query[patternIndex], ignoreCase = true)) {
                 valueIndex++
                 patternIndex++
             } else if (lastStar >= 0) {
@@ -228,24 +223,29 @@ internal object StorageSearchDialog {
             context.resources.displayMetrics.heightPixels
         } else hostHeight
         var searchActionButton: TextView? = null
-        var performSearch: (() -> Unit)? = null
-        val queryInput = EditText(context).apply {
+        val queryInput = object : EditText(context) {
+            private var openKeyboardOnFocus = true
+
+            fun beginEditing() {
+                requestFocus()
+                showKeyboardWhenReady()
+            }
+
+            override fun onWindowFocusChanged(hasWindowFocus: Boolean) {
+                super.onWindowFocusChanged(hasWindowFocus)
+                if (hasWindowFocus) showKeyboardWhenReady()
+            }
+
+            private fun showKeyboardWhenReady() {
+                if (!openKeyboardOnFocus || !isFocused || !hasWindowFocus()) return
+                openKeyboardOnFocus = false
+                SoftwareKeyboardControllerCompat(this).show()
+            }
+        }.apply {
             hint = "Search names"
+            inputType = InputType.TYPE_CLASS_TEXT
             setSingleLine(true)
             imeOptions = EditorInfo.IME_ACTION_SEARCH
-            setOnEditorActionListener { view, actionId, event ->
-                val enterPressed = actionId == EditorInfo.IME_ACTION_SEARCH ||
-                    (event?.keyCode == android.view.KeyEvent.KEYCODE_ENTER &&
-                        event.action == android.view.KeyEvent.ACTION_UP)
-                if (enterPressed) {
-                    (context.getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
-                        ?.hideSoftInputFromWindow(view.windowToken, 0)
-                    view.clearFocus()
-                    performSearch?.invoke()
-                    true
-                } else false
-            }
-            inputType = InputType.TYPE_CLASS_TEXT
             setTextColor(theme.textPrimary)
             setHintTextColor(theme.textSecondary)
             backgroundTintList = ColorStateList.valueOf(theme.accent)
@@ -257,7 +257,7 @@ internal object StorageSearchDialog {
             buttonTintList = ColorStateList.valueOf(theme.accent)
         }
         val status = TextView(context).apply {
-            text = "Enter a name and select Search."
+            text = "Enter a name and press Enter or Search."
             textSize = 13f
             setTextColor(theme.textSecondary)
             setPadding(0, dp(6), 0, dp(6))
@@ -348,6 +348,7 @@ internal object StorageSearchDialog {
             dialogDismissed.set(true)
             stopScan()
             reportSearchVisibility(false)
+            if (dialog == null) SoftwareKeyboardControllerCompat(queryInput).hide()
             dialog?.dismiss()
             inlineLayoutListener?.let { listener ->
                 embeddedHost?.viewTreeObserver?.takeIf { it.isAlive }?.removeOnGlobalLayoutListener(listener)
@@ -426,6 +427,7 @@ internal object StorageSearchDialog {
                 return
             }
             queryInput.error = null
+            SoftwareKeyboardControllerCompat(queryInput).hide()
             resultRows.removeAllViews()
             val token = ++generation
             val stop = AtomicBoolean(false)
@@ -433,13 +435,11 @@ internal object StorageSearchDialog {
             actionButton.text = "Stop"
             actionButton.isEnabled = true
             status.text = "Searching…"
-            val forceCaseSensitive = !query.contains('*')
             val includeContainers = traverseContainers.isChecked
             worker = Thread({
                 val outcome = StorageSearch(runtime).search(
                     rootUri,
                     query,
-                    forceCaseSensitive,
                     includeContainers,
                     stop,
                 ) { folders, entries ->
@@ -451,6 +451,8 @@ internal object StorageSearchDialog {
                 }
                 mainHandler.post {
                     if (!isSearchOpen() || token != generation) return@post
+                    worker = null
+                    cancellation = null
                     actionButton.text = "Search"
                     actionButton.isEnabled = true
                     val summary = buildString {
@@ -602,8 +604,21 @@ internal object StorageSearchDialog {
             worker?.start()
         }
 
+        queryInput.setOnEditorActionListener { _, actionId, event ->
+            if (event != null) {
+                if (event.keyCode != KeyEvent.KEYCODE_ENTER && event.keyCode != KeyEvent.KEYCODE_NUMPAD_ENTER) {
+                    return@setOnEditorActionListener false
+                }
+                // Consume the down event so TextView delivers the matching up event.
+                if (event.action != KeyEvent.ACTION_UP || event.isCanceled) return@setOnEditorActionListener true
+            } else if (actionId != EditorInfo.IME_ACTION_SEARCH && actionId != EditorInfo.IME_NULL) {
+                return@setOnEditorActionListener false
+            }
+            if (worker?.isAlive != true) searchActionButton?.performClick()
+            true
+        }
+
         var dialogLayoutListener: ViewTreeObserver.OnGlobalLayoutListener? = null
-        performSearch = { searchActionButton?.let { runSearch(it) } }
         if (dialog != null) {
             dialog.setOnDismissListener {
                 dialogDismissed.set(true)
@@ -814,8 +829,7 @@ internal object StorageSearchDialog {
             androidx.core.view.ViewCompat.requestApplyInsets(overlay)
             overlay.post { positionPanel() }
             reportSearchVisibility(true)
-            overlay.requestFocus()
         }
-        queryInput.requestFocus()
+        queryInput.beginEditing()
     }
 }

@@ -71,7 +71,12 @@ object HomeShortcuts {
     private fun build(context: Context, entry: ResourceEntry, id: String, title: String, bitmap: Bitmap): ShortcutInfo =
         ShortcutInfo.Builder(context, id).setShortLabel(title.take(40)).setLongLabel(title.take(100))
             .setActivity(ComponentName(context, HomeItemActivity::class.java))
-            .setIcon(Icon.createWithBitmap(bitmap)).setIntent(HomeItemActivity.intent(context, entry.uri)).build()
+            .setIcon(Icon.createWithBitmap(bitmap))
+            .setExtras(android.os.PersistableBundle().apply {
+                putString("com.infinifolder.shortcut.SOURCE", StorageDocumentsProvider.reference(context, entry.uri).toString())
+            })
+            .setIntent(HomeItemActivity.intent(context, entry.uri))
+            .build()
 
     /** Migrate existing pins to the transparent dispatcher and refresh their actual resource icons. */
     fun refreshPinned(context: Context) {

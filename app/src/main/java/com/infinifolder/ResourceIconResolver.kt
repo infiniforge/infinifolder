@@ -138,7 +138,7 @@ class ResourceIconResolver(context: Context) {
         "icon-target-v1:${entry.uri}:${entry.metadata.name}:${entry.metadata.mimeType}:${entry.metadata.sizeBytes}:" +
             "${entry.metadata.modifiedAtMillis}:${entry.metadata.isDirectory}:${com.infinifolder.viewer.RawMediaConfigStore.revision(entry)}:" +
             DirectoryIconPresentation.revision(entry.uri) +
-            if (ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType)) ":directory-link-artwork-v2" else ""
+            if (ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType)) ":directory-link-artwork-v3" else ""
     private fun authorityPolicyRevision() = "icon-authority-v1"
 
     /** Snapshot only: do not trigger discovery, theme extraction, or decoding during a dump. */
@@ -322,7 +322,7 @@ class ResourceIconResolver(context: Context) {
         if (entry.sourceKind !in setOf(
                 "theme_mime", "archive_folder", "theme_category", "directory-theme", "container-theme",
                 "place-theme", "browser-location", "installed-applications", "application-public", "scheme",
-                "raw-audio-metadata", "raw-image-fallback"
+                "raw-audio-metadata", "raw-image-fallback", "target-metadata"
             )) return null
         return if (entry.sourceRevision.startsWith("target-theme:"))
             "target-theme:${theme.revision()}"
@@ -391,6 +391,8 @@ class ResourceIconResolver(context: Context) {
             return theme.resolveMimeDefaults(cached.mimeType,size) ?: theme.resolveMimeCategory(cached.mimeType,size)
         if (cached.sourceKind == "uri-rule")
             return cached.sourceUri?.let { uriRule(it.toString(), size) }
+        if (cached.sourceKind == "target-metadata" && ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType))
+            shortcutInfo(entry)?.let { playSystemIcon(it,size) }?.let { return it }
         if (cached.sourceKind == "browser-location") {
             val location = BrowserLocations.find(entry.uri) ?: return null
             return theme.resolveLogicalIcon(location.iconName, size)
@@ -835,6 +837,19 @@ class ResourceIconResolver(context: Context) {
         return fallback(entry,size).copy(bitmap=FileTypeIcons.bitmap(metadata,size,identity.mimeType),
             source="generated_type",mimeType=identity.mimeType,authoritativeUri=target)
     }
+    private fun playSystemIcon(info: ShortcutInfo, size: Int): Bitmap? {
+        val system = info.infiniPlaySystem ?: return null
+        val place = when (system) {
+            "THREEDO" -> "3do"; "THREEDS" -> "3ds"; "JAGUAR" -> "atarijaguar"
+            "LYNX" -> "atarilynx"; "GB" -> "gameboy"; "GBC" -> "gbc"; "GBA" -> "gba"
+            "MEGADRIVE" -> "genesis"; "PSX" -> "ps1"; "DS" -> "dsi"
+            "PCE" -> "pcengine"; "PCECD" -> "pcenginecd"; "FDS" -> "fds"
+            "NGP" -> "ngp"; "NGPC" -> "ngpc"; "CHIP8", "SUPERCHIP", "XOCHIP" -> "console"
+            else -> system.lowercase(java.util.Locale.ROOT)
+        }
+        return theme.resolveAppCategoryIcon(place, size) ?: theme.resolveAppCategoryIcon("console", size)
+    }
+
     private fun link(entry: ResourceEntry,size: Int,seen: MutableSet<ResourceRef>): Icon {
         val info=shortcutInfo(entry) ?: return fallback(entry,size).copy(bitmap=LinkIcons.protocol("BROKEN",size),source="broken-link")
         val label=info.displayNameOverride?.takeIf { it.isNotBlank() } ?: entry.metadata.name.substringBeforeLast('.')
@@ -844,6 +859,7 @@ class ResourceIconResolver(context: Context) {
         CustomIconStore.decodeBase64Bitmap(info.iconBase64)?.let { return base.copy(bitmap=it,source="link-override") }
         uriRule(info.targetUri,size)?.let { return base.copy(bitmap=it,source="uri-rule",
             authoritativeUri=target,sourceRevision=sourceRevision(target)) }
+        playSystemIcon(info,size)?.let { return base.copy(bitmap=it,source="target-metadata") }
         applicationIcon(target,label,size)?.let { return it }
         browserLocation(target,label,size)?.let { return it.copy(label=label) }
         val scheme=target.scheme.orEmpty().lowercase()

@@ -20,7 +20,7 @@ The client calls it off the main thread.
 | `change-icon` | Either a direct managed item `uri`, or a workspace `name` and direct-child `entry`. | Returns a one-shot Folder activity launch for the matching custom icon picker. The launcher uses this for Dock and workspace long-press menus. |
 | `select-desktop`, `create-desktop` | Workspace `name`. | Selects or creates a workspace and returns the desktop listing. |
 | `save-desktop` | Workspace `name`, previous `expected` settings, and replacement `layout` JSON. | Saves `.desktop.json` atomically when the previous file matches. Widget and launcher bounds are corrected to fit the grid before saving; placements may overlap. Optional `layerOrder` and top-level `folderUri` are preserved as InfiniLaunch-owned values. The normalized layout is returned to Home. |
-| `open-desktop-entry` | Workspace `name` and optional direct-child `entry`. | Resolves an item for foreground opening. App links launch the package entry point from their authoritative `apps://package/<package>` target. Regular files are handed to their selected or matching viewer with a temporary read grant; supported InfiniPlay ROM formats go directly to Play. Folder-owned viewers launch directly as well. Desktop folders and directory shortcuts use Folder’s floating-container workflow. Omit the entry to browse the workspace in Folder. |
+| `open-desktop-entry` | Workspace `name` and optional direct-child `entry`. | Resolves an item for foreground opening. App links launch their package entry point. The InfiniFolder app link opens Virtual root in a floating window. Regular files are handed to their selected or matching viewer with a temporary read grant; supported InfiniPlay ROM formats go directly to Play. Folder-owned viewers launch directly as well. Desktop folders and directory shortcuts use Folder’s floating-container workflow. Omit the entry to open the workspace in a floating window. |
 | `create-desktop-folder` | Workspace `name` and child `folder`. | Creates a real directory inside the workspace. |
 | `create-desktop-link` | Workspace `name` and an item `uri`. | Creates a desktop `.iflink` to that item without moving it; an existing link to the same target is reused. |
 | `transfer-desktop-entry` | Workspace `name`, source `entry`, optional direct-child `destination`, and `move` boolean, and optional `home-callback` Binder. | Returns an immutable, one-shot activity launch for Folder's transfer workflow. Omit the destination to choose one in Folder. |
@@ -30,6 +30,7 @@ The client calls it off the main thread.
 | `dock-drop-preview` | `active`, current `screenX`/`screenY`, and (while active) dock-local `localX`/`localY`. | Updates the insertion-gap preview in the embedded dock surface only. It changes no files. InfiniLaunch clears it when the drag leaves the dock or ends. The standalone InfiniFolder pin board remains a separate interface and retains its own insertion feedback. |
 | `remove-desktop-entry` | Workspace `name` and direct-child `entry`. | Moves the item out of the workspace into its recovery directory. |
 | `pin-desktop-shortcut` | Android publisher `package`, `label`, and optional PNG `icon` in Base64. | Writes an `.iflink` whose target is the authoritative `apps://package/<package>` URI and returns its `workspace`, `entry`, and `targetUri`. It does not store an Android shortcut ID. |
+| `pin-folder-shortcut` | InfiniFolder publisher `package`, Folder document `source` from the Android shortcut extras, `label`, and optional Base64 PNG `icon`. | Resolves the document reference and writes a real `.iflink` with the authoritative destination to the active desktop. Returns `workspace`, `entry`, and `targetUri`. |
 | `remove-desktop-pin` | Workspace `name`, direct-child `entry`, and `targetUri`. | Removes that exact managed link when Android rejects the pin request. |
 | `workspace` | None. | Legacy shared `layout` JSON string when the file exists. |
 | `save-workspace` | Previous `expected` layout string or null for a new file, and replacement `layout` JSON. | Saves atomically if the previous file has not changed, with the same overlap acceptance and bounds correction as `save-desktop`; returns the normalized layout. |
@@ -72,13 +73,15 @@ directories under `infini/launch/desktop`. The root and new category directories
 must be real directories. Symbolic links are not followed during either scan.
 
 Sync queries Android's current-profile package inventory and uses libinfinicore's
-app URI and classification helpers. Detection includes user-installed packages
-only: packages marked `FLAG_SYSTEM` or `FLAG_UPDATED_SYSTEM_APP` are excluded
-from generated links and install notices. Existing app links count by package
-identity anywhere in the Programs tree or under any desktop workspace. A pass
-preserves their locations and creates only missing `.iflink` documents for
-detected user-installed packages in the defined Programs category. Existing
-user-created links to system apps remain ordinary files and are not removed.
+app URI and classification helpers. User-installed packages qualify even without
+a launcher activity. Packages marked `FLAG_SYSTEM` or `FLAG_UPDATED_SYSTEM_APP`
+qualify when they have an enabled, exported `MAIN`/`LAUNCHER` activity and use
+the `com.google.` namespace, a Chrome release channel package, or the Play Store
+package. Their links use the app's category, with Other as the fallback.
+Install notices cover user-installed packages. Existing app links count by
+package identity anywhere in Programs or under any desktop workspace. Sync
+preserves those locations and creates missing `.iflink` documents in the
+defined Programs category.
 The pass adds a generated `.icon.png` in each visible
 top-level category and each nested category containing an installed app link
 when no `.icon.*` entry is present. The combined scan is bounded to 100,000
@@ -98,12 +101,32 @@ inventory and their current link locations after a retry. Corrupt checkpoint
 data is surfaced to the caller. The service does not overwrite it with a new
 baseline. The launcher owns Android notification permission and posting.
 
+Add to desktop writes a regular `.iflink` with the resolved item's authoritative
+URI and directory type. Local folders, mounted container folders, and named
+browser locations keep their destination when a shortcut is opened. Desktop
+and dock folder shortcuts open a floating browser at the destination. The
+InfiniFolder app link opens a floating Virtual root. If overlay access is
+missing, the launcher prompts for permission. The
+embedded Programs browser also opens folder shortcuts in a floating browser.
+Tapping an ordinary directory in an embedded browser navigates within that
+browser.
+
+Expand opens the current folder in the full InfiniFolder browser. The full
+browser builds the breadcrumb trail from that folder and gives the explicit
+destination priority over its previous location.
+
 Embedded sessions for InfiniLaunch send the user's selected item back to the
 launcher through libinfiniselect's existing callback. Folder verifies the URI
 grant and resolves `.iflink` documents to their stored target URIs. A pinned
-Android shortcut request creates an ordinary app link containing the direct
-`apps://package/<package>` target. Folder and InfiniLaunch do not save or resolve
-an Android shortcut ID; opening that app link launches the package entry point.
+Android shortcut request from InfiniFolder carries a stable Folder document
+reference in the `com.infinifolder.shortcut.SOURCE` shortcut extra. InfiniLaunch
+uses it only for the Android-verified InfiniFolder publisher. Folder resolves
+the reference to the authoritative target when writing the desktop link.
+Other Android shortcut publishers produce app links with the direct
+`apps://package/<package>` target. Opening one of those links launches the
+package entry point. Desktop entries from older builds that used the generated
+**Internal shared storage (com.infinifolder)** app-link name and label open the
+storage root through the same floating-window route as other folder links.
 Folder returns a one-shot activity launch for directory editing and
 floating-window requests. Desktop files use a direct viewer route: saved Folder open choices take precedence,
 InfiniPlay's supported ROM formats target its exported `ACTION_VIEW` activity,

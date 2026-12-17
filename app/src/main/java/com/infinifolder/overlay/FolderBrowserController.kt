@@ -137,6 +137,7 @@ internal class FolderBrowserController(
     private var sortByModified = false
     private var selectLinkDocuments = false
     private var selectArchivesAsFiles = false
+    private var mediaQueueEnabled = true
     private var embeddedWidth = 1
     private var embeddedHeight = 1
     private var current: Uri? = null
@@ -338,6 +339,7 @@ internal class FolderBrowserController(
         breadcrumbsEnabled = intent?.getBooleanExtra("breadcrumbs", true) ?: true
         sortByModified = intent?.getBooleanExtra("sortModified", false) ?: false
         selectArchivesAsFiles = intent?.getBooleanExtra("selectArchivesAsFiles", false) ?: false
+        mediaQueueEnabled = intent?.getBooleanExtra("mediaQueueEnabled", true) ?: true
         selectLinkDocuments = intent?.getBooleanExtra("selectLinkDocuments", false) ?: false
         val preferredView = io.github.gretchycat.infiniselect.FileViewMode.fromWire(
             intent?.getStringExtra(FileSelectionContract.EXTRA_PREFERRED_VIEW_MODE)
@@ -2728,7 +2730,7 @@ internal class FolderBrowserController(
         val singleItemActionsAllowed = !selectionSaveMode && !selectionAllowMultiple
         if (singleItemActionsAllowed) {
             val queueTarget = mediaQueueTarget(entry)
-            val canQueueMedia = queueTarget != null &&
+            val canQueueMedia = mediaQueueEnabled && queueTarget != null &&
                 CompanionViewerDefaults.installedMediaComponent(this) != null
             val canShowCallerActions = !entry.metadata.isDirectory && callerFileActions.isNotEmpty()
             if (canShowCallerActions || canQueueMedia) {
@@ -3867,11 +3869,13 @@ internal class FolderBrowserController(
         links: Boolean,
         actions: List<io.github.gretchycat.infiniselect.SelectionAction>,
         archivesAsFiles: Boolean = false,
+        mediaQueue: Boolean = true,
     ) {
         breadcrumbsEnabled = breadcrumbs
         sortByModified = modified
         selectLinkDocuments = links
         selectArchivesAsFiles = archivesAsFiles
+        mediaQueueEnabled = mediaQueue
         callerFileActions = actions
         applyToolbarVisibility()
         if (listingReady) render(currentEntries)
@@ -4162,7 +4166,7 @@ internal class FolderBrowserController(
             val targetUri = if (AppsUri.isAppUri(entry.uri)) entry.uri else
                 shortcutTarget?.takeIf { AppsUri.isAppUri(it) }
             val queueTarget = mediaQueueTarget(entry)
-            val canQueueMedia = queueTarget != null &&
+            val canQueueMedia = mediaQueueEnabled && queueTarget != null &&
                 CompanionViewerDefaults.installedMediaComponent(this) != null
             val canOpenLinkFileInScribe = !entry.metadata.isSymbolicLink &&
                 ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType) && entry.metadata.canRead &&

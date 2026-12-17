@@ -75,9 +75,9 @@ must be real directories. Symbolic links are not followed during either scan.
 Sync queries Android's current-profile package inventory and uses libinfinicore's
 app URI and classification helpers. User-installed packages qualify even without
 a launcher activity. Packages marked `FLAG_SYSTEM` or `FLAG_UPDATED_SYSTEM_APP`
-qualify when they have an enabled, exported `MAIN`/`LAUNCHER` activity and use
-the `com.google.` namespace, a Chrome release channel package, or the Play Store
-package. Their links use the app's category, with Other as the fallback.
+qualify when they have an enabled, exported `MAIN`/`LAUNCHER` activity.
+New links use the app's category. Unclassified preinstalled apps go in System
+and unclassified user-installed apps go in Other.
 Install notices cover user-installed packages. Existing app links count by
 package identity anywhere in Programs or under any desktop workspace. Sync
 preserves those locations and creates missing `.iflink` documents in the

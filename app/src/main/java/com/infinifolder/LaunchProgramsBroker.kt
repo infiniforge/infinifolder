@@ -1878,13 +1878,13 @@ internal class LaunchProgramsBroker(private val app: Context) {
         return packages.mapNotNull { pkg ->
             val info = requireNotNull(pkg.applicationInfo) { "Android returned incomplete package information" }
             val isSystemPackage = info.flags and systemFlags != 0
-            if (isSystemPackage && (pkg.packageName !in launcherPackages || !isGoogleAppPackage(pkg.packageName))) {
+            if (isSystemPackage && pkg.packageName !in launcherPackages) {
                 return@mapNotNull null
             }
             val category = AppCategories.categorize(
                 info.category,
                 info.flags and ApplicationInfo.FLAG_IS_GAME != 0,
-                isSystemFlag = false,
+                isSystemFlag = isSystemPackage,
             )
             val name = runCatching { info.loadLabel(pm).toString() }.getOrNull()
                 ?.takeUnless(String::isBlank) ?: pkg.packageName
@@ -1892,12 +1892,6 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 pkg.packageName, name.take(MAX_LABEL_LENGTH), category, pkg.firstInstallTime, isSystemPackage,
             )
         }.toMap()
-    }
-
-    private fun isGoogleAppPackage(packageName: String): Boolean = when (packageName) {
-        // Chrome and the Play Store also use package names outside com.google.
-        "com.android.chrome", "com.android.vending", "com.chrome.beta", "com.chrome.dev", "com.chrome.canary" -> true
-        else -> packageName.startsWith("com.google.")
     }
 
     private fun scan(root: Path, desktop: Path): Snapshot {

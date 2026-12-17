@@ -29,6 +29,11 @@ and failure when that damaged payload is opened. No user game archives are
 included as fixtures. Device acceptance and remote solid-archive throughput
 remain separate from these checks.
 
+A small file late in a solid LZMA block can use the packaged native decoder.
+This uses the same positional storage handle, checks the dictionary limit and
+verifies the returned file. A 7z block with a large preceding file still has to
+decode that prefix. Neither the archive nor the preceding file is staged.
+
 ## Validation
 
 The expanded Core decoder tests and AAR build passed on 2026-12-04. Fixtures
@@ -53,3 +58,8 @@ That separate bootstrap limitation was not bypassed or changed: the Vault check
 used the documented composite dependency-directory setting with Folder's pinned
 library sources. This is not a claim that the older standalone bootstrap passed.
 Actual remote archives and on-device browsing still need acceptance.
+
+Large LZMA members also use the bounded native stream when the dictionary fits
+the configured allowance. Output passes through a 128 KiB pipe and the existing
+positional block cache. Closing a partial read cancels the producer. Full reads
+retain CRC and declared-size verification.

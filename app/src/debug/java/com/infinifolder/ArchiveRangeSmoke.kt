@@ -44,6 +44,22 @@ object ArchiveRangeSmoke {
    check(failure!=null && failure.toString().contains("verification")) {"Damaged member reached successful EOF: $failure"}
    println("PASS RAR CRC failure surfaces during selected-entry streaming")
   }
+  val solid = File(root, "solid.7z")
+  device(solid).use { range ->
+   reader.openEntryStreaming(solid.name, "99-disc.ccd", { range.asInputStream() }, device = range).use { descriptor ->
+    check(descriptor is ByteArrayInputStream) { "Solid metadata did not take the native read path" }
+    check(descriptor.readBytes().contentEquals(File(root, "99-disc.ccd").readBytes()))
+   }
+  }
+  device(solid).use { range ->
+   reader.openEntryStreaming(solid.name, "00-disc.img", { range.asInputStream() }, device = range).use { data ->
+    val prefix = ByteArray(32768)
+    java.io.DataInputStream(data).readFully(prefix)
+    check(prefix.contentEquals(ByteArray(prefix.size) { (it * 17).toByte() }))
+   }
+  }
+  check(scratch.listFiles().orEmpty().isEmpty()) { "Solid metadata read staged archive content" }
+  println("PASS native 7z read of a small descriptor after 16 MiB in the same solid block")
   println("COMPLETE")
  }
 }

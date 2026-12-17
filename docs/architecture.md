@@ -78,7 +78,7 @@ browsing requires an explicit tree grant.
 
 Seekable provider sources use proxy descriptors where supported; sequential
 sources remain streams or reliable pipes. Errors and close operations cross the
-provider boundary. Consumers do not stage whole files to imitate seekability;
+provider boundary. Vault signals ongoing compressed-entry reads when data is available and retains bounded recently passed blocks so nearby backward seeks can reuse them. The 7z decoder opens the selected member by index and batches adjacent reads from remote archives. Consumers do not stage whole files to imitate seekability;
 individual decoders may stage data when their own APIs require it.
 
 ## Companion app handoff

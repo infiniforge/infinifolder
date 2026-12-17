@@ -215,3 +215,7 @@ Final validation: standalone Folder build and tests passed (`build/gateway-range
 When an embedded client requests `selectLinkDocuments`, tapping an `.iflink` selects the link document directly before target resolution/routing. This lets Play own its recent/favorite launch path and preserves profile hints. Normal directory rows and clients not requesting link documents retain their existing navigation behavior.
 
 The caller-scoped collection relay supports `discard-media` for UUID media sessions. Cleanup serializes with active publication, deletes completed/partial files in that session without following symlinks, and preserves sources and other sessions. See the pinned library’s relay-storage contract.
+
+Embedded browser clients can set mediaQueueEnabled=false to hide InfiniMedia
+queue actions. The option is applied both at creation and on reconfiguration.
+Omitted fields retain the default enabled state.

@@ -19,6 +19,14 @@ def rar(damage=False):
   result+=data
  return result+header(0x7b,0,b'')
 (work/'large.rar').write_bytes(rar());(work/'damaged.rar').write_bytes(rar(True))
+(work/'00-disc.img').write_bytes(payload)
+(work/'99-disc.ccd').write_text('[CloneCD]\nVersion=3\n')
+solid=work/'solid.7z'
+if solid.exists():solid.unlink()
+subprocess.run(['7zz','a','-t7z','-m0=LZMA:d=16m:lc=4','-ms=on','-mqs=off',
+                solid.name,'00-disc.img','99-disc.ccd'],cwd=work,check=True,capture_output=True)
+layout=subprocess.check_output(['7zz','l','-slt',str(solid)],text=True)
+assert 'Blocks = 1' in layout and layout.index('Path = 00-disc.img') < layout.index('Path = 99-disc.ccd')
 apk=work/'runtime.apk'
 if apk.exists():apk.chmod(0o600)
 shutil.copyfile(root/'app-debug.apk',apk);apk.chmod(0o444)

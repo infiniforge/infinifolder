@@ -134,6 +134,7 @@ internal class EmbeddedBrowserSessions(private val app: Context) {
                     args.getBoolean(P.SELECT_LINK_DOCUMENTS),
                     actions(args),
                     args.getBoolean(P.SELECT_ARCHIVES_AS_FILES),
+                    args.getBoolean(P.MEDIA_QUEUE_ENABLED, true),
                 )
             else -> error("Unknown embedded browser command")
         }
@@ -317,6 +318,7 @@ internal class EmbeddedBrowserSessions(private val app: Context) {
             putExtra(P.LOCK_ROOT, args.getBoolean(P.LOCK_ROOT))
             putExtra("sortModified", args.getBoolean(P.SORT_MODIFIED))
             putExtra("selectArchivesAsFiles", args.getBoolean(P.SELECT_ARCHIVES_AS_FILES))
+            putExtra("mediaQueueEnabled", args.getBoolean(P.MEDIA_QUEUE_ENABLED, true))
             putExtra("selectLinkDocuments", args.getBoolean(P.SELECT_LINK_DOCUMENTS))
             putExtra(F.EXTRA_PREFERRED_VIEW_MODE, args.getString(F.EXTRA_PREFERRED_VIEW_MODE))
             putStringArrayListExtra(

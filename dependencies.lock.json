@@ -43,7 +43,7 @@
     },
     "libinfinivault": {
       "url": "https://github.com/infiniforge/libinfinivault.git",
-      "commit": "81e2cac5658967acc149924691d58ec9c5ea5720"
+      "commit": "389afa1901a9e8368d9fc9963cb1a968cb2f550b"
     },
     "libinfinivideo": {
       "url": "https://github.com/infiniforge/libinfinivideo.git",

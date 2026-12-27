@@ -16,7 +16,7 @@ internal object BrowserLocations {
         Location("internal_shared", "Internal shared storage", "drive-harddisk", "📱"),
         Location("application_public", "Application public", "folder-application-public", "▦"),
         Location("installed_apps", "Installed Applications", "start-here-android", "▦"),
-        Location("saf_locations", "SAF locations", "folder-remote", "🔐"),
+        Location("saf_locations", "SAF locations", "folder", "🔐"),
         Location("partial_downloads", "Unfinished downloads", "folder-download", "⬇"),
         Location("external_link_history", "Recent external links", "document-open-recent", "🕘"),
         Location("pin_board", "Pin board", "folder-bookmark", "📌"),

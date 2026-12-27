@@ -4840,7 +4840,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 else documentId.substringAfter(':').substringAfterLast('/').ifBlank { documentId }
             documentUri to name
         }
-        return route.takeIf { it.isNotEmpty() }
+        if (route.isEmpty()) return null
+        val safLocations = BrowserLocations.uri("saf_locations") ?: return route
+        return listOf(safLocations to "SAF locations") + route
     }
 
     /** Walk provider parents to make an absolute route for a link target on other storage. */

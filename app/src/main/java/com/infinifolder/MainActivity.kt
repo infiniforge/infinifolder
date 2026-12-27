@@ -3277,7 +3277,6 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
     private fun refreshRootContainerLinks() {
         accessIo.execute {
-            migrateContainerConnectionLinks()
             val entries = (containerLinkProvider.list(ResourceRef(containerLinkProvider.id, ContainerLinksProvider.ROOT.toString())) as? ProviderResult.Success)?.value.orEmpty()
             val links = entries.mapNotNull { entry ->
                 val info = runCatching { (containerLinkProvider.openRead(entry.ref) as? ProviderResult.Success)?.value?.use { ShortcutInfo.fromJson(it.reader().readText()) } }.getOrNull()
@@ -3287,24 +3286,14 @@ open class MainActivity : Activity(), DebugDumpObserver {
             runOnUiThread {
                 if (!isDestroyed && !isFinishing) {
                     homeItems.removeAll { it.linkEntry != null }
-                    homeItems.addAll(links.map { rootLinkHomeItem(it.first, it.second) })
+                    val connections = savedConnections()
+                    homeItems.addAll(links.filterNot { (_, shortcut) ->
+                        NetworkConnectionsDirectory.isConnectionLink(shortcut.targetUri, connections)
+                    }.map { rootLinkHomeItem(it.first, it.second) })
                     if (homeMode && homePage == "root") renderHomeItems()
                     rebuildTreeRoots()
                 }
             }
-        }
-    }
-
-    private fun migrateContainerConnectionLinks() {
-        savedConnections().filter { it.sourceTypeId in setOf("ftp", "sftp", "smb", "webdav") }.forEach { connection ->
-            if (shared.getBoolean("root_link_migrated_${connection.id}", false)) return@forEach
-            val path = if (connection.sourceTypeId == "smb") SmbConfig.rootPath(connection.options["initialShare"], connection.options["initialPath"]) else connection.options["initialPath"] ?: "/"
-            val target = Uri.Builder().scheme(connection.sourceTypeId).authority(connection.id).path(path).build()
-            val name = WebMetadataResolver.sanitizeFileName(connection.displayName, "Container")
-            val result = containerLinkProvider.add(ShortcutInfo(targetUri = target.toString(),
-                displayNameOverride = connection.displayName, targetIsDirectory = true,
-                targetMimeType = "vnd.android.document/directory"), name)
-            if (result is ProviderResult.Success) shared.edit().putBoolean("root_link_migrated_${connection.id}", true).apply()
         }
     }
 
@@ -4791,59 +4780,15 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }.getOrNull()
     }
 
-    /** Network URI paths are absolute; render every component from the connection root. */
-    private fun networkAbsoluteBreadcrumbRoute(uri: Uri): List<Pair<Uri, String>>? {
-        val path = when {
-            SftpUri.isSftpUri(uri) -> SftpUri.getRemotePath(uri)
-            FtpUri.isFtpUri(uri) -> FtpUri.getRemotePath(uri)
-            SmbUri.isSmbUri(uri) -> SmbUri.getRemotePath(uri)
-            WebDavUri.owns(uri) -> WebDavUri.path(uri)
-            else -> return null
-        }
-        val root = uri.buildUpon().clearQuery().encodedPath("/").build()
-        val connectionName = displayNameFor(root) ?: when {
-            SftpUri.isSftpUri(uri) -> "SFTP Server"
-            FtpUri.isFtpUri(uri) -> "FTP Server"
-            SmbUri.isSmbUri(uri) -> "SMB Server"
-            else -> "WebDAV"
-        }
-        val result = mutableListOf<Pair<Uri, String>>(root to connectionName)
-        val components = path.trim('/').split('/').filter(String::isNotEmpty)
-        var partial = ""
-        components.forEachIndexed { index, component ->
-            partial += "/${Uri.encode(component)}"
-            val crumbUri = if (index == components.lastIndex) uri else root.buildUpon().encodedPath(partial).build()
-            result += crumbUri to component
-        }
-        return result
-    }
+    /** Canonical network route shared by main and hosted browsers. */
+    private fun networkAbsoluteBreadcrumbRoute(uri: Uri): List<Pair<Uri, String>>? =
+        NetworkConnectionsDirectory.breadcrumbRoute(StorageRuntime.get(this), uri, displayNameFor(uri) ?: "Folder")
+            ?.let { listOf(ContainerLinksProvider.ROOT to "Virtual root") + it }
 
-    /** Use the SAF provider's document path so linked directories keep every exposed ancestor. */
-    private fun safAbsoluteBreadcrumbRoute(uri: Uri, fallbackName: String): List<Pair<Uri, String>>? {
-        if (!uri.scheme.equals("content", true) || ArchiveUri.isArchiveUri(uri) ||
-            !(uri.pathSegments.any { it == "document" } || uri.pathSegments.any { it == "tree" }) ||
-            Build.VERSION.SDK_INT < 26) return null
-        val authorized = findAuthorizedDocument(uri) ?: return null
-        if (!DocumentAccess.isTreeUri(authorized)) return null
-        val documentIds = runCatching {
-            DocumentAccess.findDocumentPath(contentResolver, authorized)?.path
-        }.getOrNull().orEmpty()
-        if (documentIds.isEmpty()) return null
-        val route = documentIds.mapNotNull { documentId ->
-            val documentUri = runCatching {
-                DocumentAccess.buildDocumentUriUsingTree(authorized, documentId)
-            }.getOrNull() ?: return@mapNotNull null
-            val name = runCatching {
-                DocumentAccess.displayName(this, documentUri)
-            }.getOrNull()?.takeIf(String::isNotBlank)
-                ?: if (documentId == documentIds.last()) fallbackName
-                else documentId.substringAfter(':').substringAfterLast('/').ifBlank { documentId }
-            documentUri to name
-        }
-        if (route.isEmpty()) return null
-        val safLocations = BrowserLocations.uri("saf_locations") ?: return route
-        return listOf(safLocations to "SAF locations") + route
-    }
+    /** Canonical SAF route shared by the main and hosted browsers. */
+    private fun safAbsoluteBreadcrumbRoute(uri: Uri, fallbackName: String): List<Pair<Uri, String>>? =
+        SafLocationsDirectory.breadcrumbRoute(this, StorageRuntime.get(this), uri, fallbackName)
+            ?.let { listOf(ContainerLinksProvider.ROOT to "Virtual root") + it }
 
     /** Walk provider parents to make an absolute route for a link target on other storage. */
     private fun absoluteBreadcrumbRoute(
@@ -4932,7 +4877,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
     }
 
     private fun openRoot(uri: Uri, logicalPrefix: String? = null, rememberAuthorizedRoot: Boolean = true) {
-        if (BrowserLocations.find(uri)?.key == "saf_locations") { openSafLocations(); return }
+        when (BrowserLocations.find(uri)?.key) {
+            "saf_locations" -> { openSafLocations(); return }
+            "network" -> { openBrowserLocation(uri); return }
+        }
         if (uri == ContainerLinksProvider.ROOT) { showHomeRoot(); return }
         if (uri == com.infinifolder.storage.PartialDownloadsProvider.ROOT ||
             uri == com.infinifolder.storage.RecentExternalLinksProvider.ROOT) {
@@ -4976,7 +4924,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 displayNameFor(uri) ?: "Storage"
             }
             val path = displayPathFor(uri) ?: name
-            val localRoute = localAbsoluteBreadcrumbRoute(uri)
+            val networkDirectory = BrowserLocations.floatingDirectory(BrowserLocations.uri("network")!!, localProvider)
+            val localRoute = if (uri == networkDirectory) listOf(
+                ContainerLinksProvider.ROOT to "Virtual root",
+                BrowserLocations.uri("network")!! to "Network",
+            ) else localAbsoluteBreadcrumbRoute(uri)
             val networkRoute = networkAbsoluteBreadcrumbRoute(uri)
             shared.edit().putString("source_name_${uri}", name).apply()
             shared.edit().putString("source_path_v2_${uri}", path).apply()
@@ -5284,10 +5236,40 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }
     }
 
+    private fun loadNetworkLocation(uri: Uri) {
+        val requestGeneration = ++loadGeneration
+        homeMode = false
+        listingIsLoading = true
+        listingError = null
+        listingNotice = null
+        entries = emptyList()
+        status.text = "Loading saved network connections…"
+        renderEntries()
+        io.execute {
+            val result = runCatching { NetworkConnectionsDirectory.entries(StorageRuntime.get(this)) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || requestGeneration != loadGeneration || current != uri) return@runOnUiThread
+                entries = result.getOrDefault(emptyList())
+                listingIsLoading = false
+                listingError = result.exceptionOrNull()?.message
+                renderEntries()
+                status.text = result.fold(
+                    { connections -> if (connections.isEmpty()) "No saved connections currently have configured access" else "${connections.size} network connections" },
+                    { error -> "Could not read /infini/folder/Network: ${error.message ?: error.javaClass.simpleName}" },
+                )
+            }
+        }
+    }
+
     private fun load(uri: Uri, loadingAttempt: Int = 0) {
         if (uri == ContainerLinksProvider.ROOT) { showHomeRoot(); return }
         if (BrowserLocations.find(uri)?.key == "saf_locations") {
             loadSafLocations(uri)
+            return
+        }
+        val networkDirectory = BrowserLocations.floatingDirectory(BrowserLocations.uri("network")!!, localProvider)
+        if (uri == networkDirectory) {
+            loadNetworkLocation(uri)
             return
         }
         if (SearchResultsDirectory.owns(uri)) {
@@ -7404,69 +7386,13 @@ open class MainActivity : Activity(), DebugDumpObserver {
         clearEntryContentViews()
         shared.edit().remove("tree_source_installed_apps").apply()
         updateHomeStorageAccessBadges()
-        ensureSafLocationsHomeItem()
-
         fun buildStaticTailItems(): List<HomeItem> {
             val tail = mutableListOf<HomeItem>()
-            savedConnections().forEach { connection ->
-                if (shared.getBoolean("root_link_migrated_${connection.id}", false)) return@forEach
-                val source = providerRegistry.sourceTypes().firstOrNull { it.id == connection.sourceTypeId }
-                val icon = source?.icon ?: "🌐"
-                val detail = connection.endpoint ?: "Saved connection · provider not implemented"
-                if (connection.sourceTypeId == "sftp") {
-                    val rootUri = SftpUri.build(connection.id, connection.options["initialPath"] ?: "/")
-                    tail += HomeItem(
-                        icon = icon,
-                        title = connection.displayName,
-                        detail = "${connection.endpoint ?: "SFTP"} · ${connection.options["username"] ?: "user"}",
-                        action = { openRoot(rootUri, rememberAuthorizedRoot = false) },
-                        longAction = { showSavedConnectionActions(connection) },
-                        treeKey = "sftp_${connection.id}",
-                        treeUri = rootUri,
-                        treeExpandable = true
-                    )
-                } else if (connection.sourceTypeId == "ftp") {
-                    val rootUri = FtpUri.build(connection.id, connection.options["initialPath"] ?: "/")
-                    val userLabel = if (connection.options["isAnonymous"] == "true") "anonymous" else (connection.options["username"] ?: "user")
-                    tail += HomeItem(
-                        icon = icon,
-                        title = connection.displayName,
-                        detail = "${connection.endpoint ?: "FTP"} · $userLabel",
-                        action = { openRoot(rootUri, rememberAuthorizedRoot = false) },
-                        longAction = { showSavedConnectionActions(connection) },
-                        treeKey = "ftp_${connection.id}",
-                        treeUri = rootUri,
-                        treeExpandable = true
-                    )
-                } else if (connection.sourceTypeId == "smb") {
-                    val initialPath = SmbConfig.rootPath(connection.options["initialShare"], connection.options["initialPath"])
-                    val rootUri = SmbUri.build(connection.id, initialPath)
-                    val userLabel = if (connection.options["isGuest"] == "true") "guest" else (connection.options["username"]?.ifEmpty { "guest" } ?: "guest")
-                    tail += HomeItem(
-                        icon = icon,
-                        title = connection.displayName,
-                        detail = "${connection.endpoint ?: "SMB"} · $userLabel",
-                        action = { openRoot(rootUri, rememberAuthorizedRoot = false) },
-                        longAction = { showSavedConnectionActions(connection) },
-                        treeKey = "smb_${connection.id}",
-                        treeUri = rootUri,
-                        treeExpandable = true
-                    )
-                } else if (connection.sourceTypeId == "webdav") {
-                    val rootUri=WebDavUri.build(connection.id,connection.options["initialPath"] ?: "/")
-                    tail += HomeItem(icon, connection.displayName, "${connection.endpoint ?: connection.options["url"] ?: "WebDAV"} · ${connection.options["username"] ?: "user"}",
-                        { openRoot(rootUri,rememberAuthorizedRoot=false) }, { showSavedConnectionActions(connection) },
-                        treeKey="webdav_${connection.id}",treeUri=rootUri,treeExpandable=true)
-                } else {
-                    val rootUri=providerRegistry.rootUri(connection)
-                    tail += HomeItem(icon,connection.displayName,detail,{
-                        if(rootUri!=null)openRoot(rootUri,rememberAuthorizedRoot=false)
-                        else Toast.makeText(this,"This connection's provider is unavailable",Toast.LENGTH_LONG).show()
-                    },{showSavedConnectionActions(connection)},treeKey="provider_${connection.id}",treeUri=rootUri,treeExpandable=rootUri!=null)
-
-                }
-            }
-            tail += rootContainerLinks.map { (entry, shortcut) -> rootLinkHomeItem(entry, shortcut) }
+            tail += networkHomeItem()
+            val connections = savedConnections()
+            tail += rootContainerLinks
+                .filterNot { (_, shortcut) -> NetworkConnectionsDirectory.isConnectionLink(shortcut.targetUri, connections) }
+                .map { (entry, shortcut) -> rootLinkHomeItem(entry, shortcut) }
             tail += HomeItem("📌", "Pin board", "infini/folder/Pin board", { openPinBoard() },
                 treeKey = "pin_board", treeUri = pinBoard.uri, treeExpandable = true,
                 needsAccessBadge = !localProvider.hasAccess())
@@ -7485,15 +7411,17 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 treeKey = "internal_shared", treeExpandable = true, needsAccessBadge = !localProvider.hasAccess())
             homeItems += buildStaticTailItems()
         }
+        ensureSafLocationsHomeItem()
+        ensureNetworkHomeItem()
         renderHomeItems()
         rebuildTreeRoots()
 
         accessIo.execute {
-            migrateContainerConnectionLinks()
             val storedLinks = (containerLinkProvider.list(ResourceRef(containerLinkProvider.id, ContainerLinksProvider.ROOT.toString())) as? ProviderResult.Success)?.value.orEmpty()
+            val savedConnections = savedConnections()
             rootContainerLinks = storedLinks.mapNotNull { entry ->
                 val shortcut = runCatching { (containerLinkProvider.openRead(entry.ref) as? ProviderResult.Success)?.value?.use { ShortcutInfo.fromJson(it.reader().readText()) } }.getOrNull()
-                shortcut?.let { entry to it }
+                shortcut?.takeUnless { NetworkConnectionsDirectory.isConnectionLink(it.targetUri, savedConnections) }?.let { entry to it }
             }
             val hasLocalAccess = localProvider.hasAccess()
             val discoveredItems = mutableListOf<HomeItem>()
@@ -7561,6 +7489,17 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
         }
     }
+    private fun networkHomeItem() = HomeItem(
+        "🌐", "Network", "Saved connections with configured access",
+        { openBrowserLocation(BrowserLocations.uri("network")!!) },
+        treeKey = "network", treeUri = BrowserLocations.uri("network"), treeExpandable = true,
+        needsAccessBadge = !localProvider.hasAccess(),
+    )
+
+    private fun ensureNetworkHomeItem() {
+        if (homeItems.none { it.treeKey == "network" }) homeItems += networkHomeItem()
+    }
+
     private fun safLocationsHomeItem() = HomeItem(
         "🔐", "SAF locations", "Folders granted through Android’s storage picker",
         { openBrowserLocation(BrowserLocations.uri("saf_locations")!!) },
@@ -7979,6 +7918,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             "application_public" -> showApplicationPublic()
             "installed_apps" -> openInstalledApps()
             "saf_locations" -> openSafLocations()
+            "network" -> BrowserLocations.floatingDirectory(uri, localProvider)?.let { openRoot(it, "Network", rememberAuthorizedRoot = false) }
             "partial_downloads" -> openRoot(com.infinifolder.storage.PartialDownloadsProvider.ROOT, rememberAuthorizedRoot=false)
             "external_link_history" -> showExternalLinkHistory()
             "pin_board" -> openPinBoard()

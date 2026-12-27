@@ -58,6 +58,7 @@ import com.infinifolder.LaunchProgramsBroker
 import com.infinifolder.HomeShortcutDragActivity
 import com.infinifolder.HomeShortcuts
 import com.infinifolder.MainActivity
+import com.infinifolder.NetworkConnectionsDirectory
 import com.infinifolder.PinBoardDirectory
 import com.infinifolder.PullToRefreshScrollView
 import com.infinifolder.ResourceIconResolver
@@ -1326,7 +1327,8 @@ internal class FolderBrowserController(
                     phase = "validate provider"
                     val syntheticApplicationPublic = uri == BrowserLocations.uri("application_public")
                     val syntheticSafLocations = BrowserLocations.find(uri)?.key == "saf_locations"
-                    if (ref == null && !syntheticApplicationPublic && !syntheticSafLocations && searchSnapshot == null)
+                    val syntheticNetwork = BrowserLocations.find(uri)?.key == "network"
+                    if (ref == null && !syntheticApplicationPublic && !syntheticSafLocations && !syntheticNetwork && searchSnapshot == null)
                         throw IOException("No storage provider owns this location")
                     phase = "read cached folder artwork"
                     if (!keepListing) headerEntry?.let { entry ->
@@ -1343,6 +1345,8 @@ internal class FolderBrowserController(
                                 ProviderResult.Success(selectionApplicationPublicEntries())
                             syntheticSafLocations ->
                                 ProviderResult.Success(SafLocationsDirectory.entries(this, runtime))
+                            syntheticNetwork ->
+                                ProviderResult.Success(NetworkConnectionsDirectory.entries(runtime))
                             searchSnapshot != null ->
                                 ProviderResult.Success(searchSnapshot.outcome.hits.map { hit ->
                                     runtime.provider.refForUri(hit.entry.uri)?.let { hit.entry.copy(ref = it) } ?: hit.entry
@@ -1567,6 +1571,12 @@ internal class FolderBrowserController(
         val virtualRoot = Crumb(rootUri, "Virtual root")
         if (uri == rootUri) return listOf(virtualRoot)
         if (BrowserLocations.find(uri) != null) return listOf(virtualRoot, Crumb(uri, displayName))
+        NetworkConnectionsDirectory.breadcrumbRoute(runtime, uri, displayName)?.let { networkRoute ->
+            return listOf(virtualRoot) + networkRoute.map { (location, name) -> Crumb(location, name) }
+        }
+        SafLocationsDirectory.breadcrumbRoute(this, runtime, uri, displayName)?.let { safRoute ->
+            return listOf(virtualRoot) + safRoute.map { (location, name) -> Crumb(location, name) }
+        }
 
         val route = mutableListOf<Crumb>() // current folder toward the provider root
         val visited = hashSetOf<String>()
@@ -1852,6 +1862,7 @@ internal class FolderBrowserController(
                                 val row = rows.getJSONObject(index)
                                 val uri = Uri.parse(row.getString("uri"))
                                 val name = row.getString("name")
+                                if (NetworkConnectionsDirectory.isConnectionLink(uri.toString(), runtime.connections.list())) continue
                                 val ref = runtime.provider.refForUri(uri)
                                 if (ref == null) {
                                     if (BrowserLocations.find(uri) != null)
@@ -1981,18 +1992,8 @@ internal class FolderBrowserController(
                     }
             }
 
-        if ("saf_locations" !in hidden)
-            result += location("saf_locations", "SAF locations", "Folders granted through Android's storage picker")
-
-        // Saved remote connections are shown without probing the network. Connection
-        // errors appear only after the user opens a connection.
-        runtime.connections
-            .list()
-            .filterNot { prefs.getBoolean("root_link_migrated_${it.id}", false) }
-            .forEach { connection ->
-                val uri = runCatching { runtime.registry.rootUri(connection) }.getOrNull()
-                addRoot(uri, connection.displayName, connection.endpoint.orEmpty())
-            }
+        if (visible("network"))
+            result += location("network", "Network", "Saved connections with configured access")
 
         runCatching {
             val ref =
@@ -2001,6 +2002,7 @@ internal class FolderBrowserController(
                 ) ?: return@runCatching
             (runtime.containerLinks.list(ref) as? ProviderResult.Success)
                 ?.value
+                ?.filterNot { NetworkConnectionsDirectory.isConnectionLink(runtime, it) }
                 ?.let(result::addAll)
         }
         if (visible("pin_board") && localAccess) {
@@ -2023,6 +2025,9 @@ internal class FolderBrowserController(
                 )
         if (visible("installed_apps"))
             addRoot(com.infinifolder.apps.AppsUri.ROOT_URI, "Installed Applications")
+
+        if (visible("saf_locations"))
+            result += location("saf_locations", "SAF locations", "Folders granted through Android's storage picker")
 
         val snapshot = savedEntries ?: return result
         val liveByUri = result.associateBy { it.uri.normalizeScheme().toString() }
@@ -3006,6 +3011,7 @@ internal class FolderBrowserController(
                     "installed_apps" ->
                         show(com.infinifolder.apps.AppsUri.ROOT_URI, entry.metadata.name)
                     "saf_locations" -> show(entry.uri, entry.metadata.name)
+                    "network" -> show(entry.uri, entry.metadata.name)
                     "virtual-root" ->
                         show(
                             com.infinifolder.storage.ContainerLinksProvider.ROOT,

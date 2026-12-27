@@ -74,7 +74,9 @@ A relay `contentUri` is a temporary read-granted stream and is not a durable
 identity. Clients retain the authoritative URI and request a fresh access URI
 when needed. Standard SAF document/tree URIs remain valid according to their
 actual persisted grants. Directory hints alone do not grant sibling access;
-browsing requires an explicit tree grant.
+browsing requires an explicit tree grant. When opening a saved external SAF
+folder link after its grant has been revoked or cleared, Folder launches Android's
+folder picker to restore access and continues into the selected folder.
 
 Seekable provider sources use proxy descriptors where supported; sequential
 sources remain streams or reliable pipes. Errors and close operations cross the

@@ -3407,9 +3407,18 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     }
                 } catch (error: Exception) {
                     runOnUiThread {
-                        if (!isDestroyed && !isFinishing && generation == browserNavigationGeneration)
-                            if (!com.infinifolder.viewer.CacheFailureUi.offerCopy(this, error, uri))
-                                dialogBuilder().setTitle("Cannot browse $title").setMessage(error.message).setPositiveButton("OK", null).show()
+                        if (!isDestroyed && !isFinishing && generation == browserNavigationGeneration) {
+                            when {
+                                isRegrantableSafTree(uri, error) -> {
+                                    com.infinifolder.storage.DiagnosticLog.record("browser.saf.permission-regrant", "uri=$uri", error)
+                                    rootPicker(uri, "tree_permission_regrant")
+                                }
+                                com.infinifolder.viewer.CacheFailureUi.offerCopy(this, error, uri) -> Unit
+                                else -> dialogBuilder().setTitle("Cannot browse $title")
+                                    .setMessage(error.message ?: "Folder access failed")
+                                    .setPositiveButton("OK", null).show()
+                            }
+                        }
                     }
                 }
             }
@@ -4607,6 +4616,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
             resolveExistingHomeGrants()
             discoverDocumentProviderRoots()
         }
+        if (requestCode == pickTreeRequest && resultCode != RESULT_OK && pendingTreeSourceKey == "tree_permission_regrant") {
+            Toast.makeText(this, "Access was not granted. Open the link again to choose its folder.", Toast.LENGTH_LONG).show()
+        }
         if (requestCode == pickTreeRequest) { pendingTreeSourceKey = null; pendingTreeTarget = null; pendingTreeAuthority = null }
         if (requestCode == pickCustomIconRequest) {
             val targetType = pendingIconTargetType
@@ -5449,6 +5461,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
     private fun isAccessFailure(message: String, cause: Throwable?): Boolean =
         cause is SecurityException || listOf("revoked", "permission", "access denied", "permission denied")
             .any { message.contains(it, ignoreCase = true) }
+    private fun isRegrantableSafTree(uri: Uri, error: Throwable): Boolean =
+        uri.scheme.equals("content", ignoreCase = true) &&
+            !ArchiveUri.isArchiveUri(uri) && !AppsUri.isAppsUri(uri) &&
+            !SftpUri.isSftpUri(uri) && !FtpUri.isFtpUri(uri) && !SmbUri.isSmbUri(uri) &&
+            !WebDavUri.owns(uri) && isAccessFailure(error.message.orEmpty(), error.cause)
     private fun scheduleVisibleProbe() {
         if (visibleProbeScheduled || !::fileScroll.isInitialized) return
         visibleProbeScheduled = true

@@ -7420,10 +7420,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
             val pathsToResolve = mutableListOf<Pair<Uri, String>>()
             grantedRoots.forEach { uri ->
                 if (SftpUri.isSftpUri(uri) || FtpUri.isFtpUri(uri) || SmbUri.isSmbUri(uri) || WebDavUri.owns(uri) || ArchiveUri.isArchiveUri(uri)) return@forEach
-                if (hasLocalAccess && isPrimaryExternalStorageUri(uri)) return@forEach
-                val name = shared.getString("source_name_${uri}", null)
-                    ?: displayNameFor(uri)?.takeIf { it.isNotBlank() }
-                    ?: "Storage folder"
+                if (hasLocalAccess && isPrimaryExternalStorageUri(uri) && uriDocumentId(uri) == "primary:") return@forEach
+                val name = shared.getString("source_name_${uri}", null) ?: "SAF folder"
                 val cachedPath = shared.getString("source_path_v2_${uri}", null)
                 val path = cachedPath ?: name
                 val detail = "SAF access · $path"
@@ -7439,7 +7437,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     treeExpandable = true,
                     showInHome = true,
                     initialUri = uri,
-                    treeParentKey = if (isPrimaryExternalStorageUri(uri)) "internal_shared" else null,
+                    treeParentKey = null,
                     placeId = resourceIconResolver.storagePlaceId(uri),
                 )
                 if (cachedPath == null) {
@@ -7511,12 +7509,20 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
             pathsToResolve.forEach { (uri, fallbackName) ->
                 io.execute {
-                    val resolved = displayPathFor(uri) ?: fallbackName
-                    shared.edit().putString("source_path_v2_${uri}", resolved).apply()
+                    val resolvedName = displayNameFor(uri)?.takeIf { it.isNotBlank() } ?: fallbackName
+                    val resolvedPath = displayPathFor(uri) ?: resolvedName
+                    shared.edit()
+                        .putString("source_name_${uri}", resolvedName)
+                        .putString("source_path_v2_${uri}", resolvedPath)
+                        .apply()
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed && homeMode) {
                             val index = homeItems.indexOfFirst { it.treeUri == uri }
-                            if (index >= 0) homeItems[index] = homeItems[index].copy(detail = "SAF access · $resolved")
+                            if (index >= 0) homeItems[index] = homeItems[index].copy(
+                                title = resolvedName,
+                                detail = "SAF access · $resolvedPath",
+                                longAction = { showAuthorizedRootActions(uri, resolvedName) },
+                            )
                             renderHomeItems()
                         }
                     }

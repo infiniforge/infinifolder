@@ -7428,9 +7428,20 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 val path = cachedPath ?: name
                 val detail = "SAF access · $path"
                 val key = "authorized_${sourceIdentity(uri)}"
-                discoveredItems += HomeItem("💾", name, detail, { openRoot(uri) }, { showAuthorizedRootActions(uri, name) }, key, uri, true, false,
-                    initialUri = uri, treeParentKey = if (isPrimaryExternalStorageUri(uri)) "internal_shared" else null,
-                    placeId = resourceIconResolver.storagePlaceId(uri))
+                discoveredItems += HomeItem(
+                    icon = "💾",
+                    title = name,
+                    detail = detail,
+                    action = { openRoot(uri) },
+                    longAction = { showAuthorizedRootActions(uri, name) },
+                    treeKey = key,
+                    treeUri = uri,
+                    treeExpandable = true,
+                    showInHome = true,
+                    initialUri = uri,
+                    treeParentKey = if (isPrimaryExternalStorageUri(uri)) "internal_shared" else null,
+                    placeId = resourceIconResolver.storagePlaceId(uri),
+                )
                 if (cachedPath == null) {
                     pathsToResolve += uri to name
                 }

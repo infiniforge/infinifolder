@@ -67,30 +67,42 @@ internal object NetworkConnectionsDirectory {
         shortcut?.let { isConnectionLink(it.targetUri, runtime.connections.list()) } == true
     }.getOrDefault(false)
 
-    /** Virtual root -> Network -> connection -> each remote path component. */
+    /** Virtual root -> Network -> connection -> every remote path component. */
     fun breadcrumbRoute(runtime: StorageRuntime, uri: Uri, fallbackName: String): List<Pair<Uri, String>>? {
         val bound = ContainerUris.resolve(uri, runtime.connections.list()) ?: return null
         val connection = runtime.connections.list().firstOrNull { it.id == bound.authority } ?: return null
-        val root = rootUri(runtime, connection) ?: return null
-        val rootPath = remotePath(connection, root) ?: return null
-        val targetPath = remotePath(connection, uri) ?: return null
-        val normalizedRoot = rootPath.trimEnd('/').ifEmpty { "/" }
-        val normalizedTarget = targetPath.trimEnd('/').ifEmpty { "/" }
-        val relative = when {
-            normalizedTarget == normalizedRoot -> ""
-            normalizedRoot == "/" -> normalizedTarget.trimStart('/')
-            normalizedTarget.startsWith("$normalizedRoot/") -> normalizedTarget.removePrefix(normalizedRoot).trimStart('/')
-            else -> return listOf(BrowserLocations.uri("network")!! to "Network", root to connection.displayName, uri to fallbackName)
-        }
-        val route = mutableListOf<Pair<Uri, String>>(root to connection.displayName)
-        var accumulated = normalizedRoot
-        relative.split('/').filter(String::isNotEmpty).forEachIndexed { index, component ->
-            accumulated = if (accumulated == "/") "/$component" else "$accumulated/$component"
-            val crumbUri = if (index == relative.split('/').count { it.isNotEmpty() } - 1) uri
-                else withPath(connection, accumulated) ?: return null
-            route += crumbUri to if (crumbUri == uri) fallbackName else component
-        }
         val network = BrowserLocations.uri("network") ?: return null
+        val remotePath = remotePath(connection, uri)
+        if (remotePath != null) {
+            val normalized = remotePath.replace('\\', '/').trim('/').split('/').filter(String::isNotEmpty)
+            val connectionRoot = withPath(connection, "/") ?: return null
+            val route = mutableListOf<Pair<Uri, String>>(connectionRoot to connection.displayName)
+            var accumulated = ""
+            normalized.forEachIndexed { index, component ->
+                accumulated += "/$component"
+                val crumbUri = if (index == normalized.lastIndex) uri else withPath(connection, accumulated) ?: return null
+                route += crumbUri to if (crumbUri == uri) fallbackName else component
+            }
+            return listOf(network to "Network") + route
+        }
+
+        val root = rootUri(runtime, connection) ?: return null
+        val targetRef = runtime.provider.refForUri(uri) ?: return null
+        val rootRef = runtime.provider.refForUri(root) ?: return null
+        val reversed = mutableListOf<Pair<Uri, String>>()
+        val seen = mutableSetOf<String>()
+        var ref = targetRef
+        var depth = 0
+        while (depth++ < 128 && seen.add("${ref.providerId}:${ref.documentId}")) {
+            val entry = (runtime.provider.stat(ref) as? ProviderResult.Success)?.value ?: break
+            reversed += entry.uri to if (entry.uri == uri) fallbackName else entry.metadata.name
+            if (ref == rootRef) break
+            ref = (runtime.provider.parent(ref) as? ProviderResult.Success)?.value ?: break
+        }
+        if (reversed.isEmpty()) return null
+        val route = reversed.asReversed().toMutableList()
+        if (route.first().first != root) route.add(0, root to connection.displayName)
+        else route[0] = root to connection.displayName
         return listOf(network to "Network") + route
     }
 
@@ -118,7 +130,8 @@ internal object NetworkConnectionsDirectory {
         "ftp" -> connection.options["isAnonymous"] == "true" || connection.options["username"] == "anonymous" || runtime.ftp.credentialStore.load(connection.id) != null
         "smb" -> connection.options["isGuest"] == "true" || runtime.smb.credentialStore.load(connection.id) != null
         "webdav" -> connection.options["username"].isNullOrBlank() || runtime.webdav.credentialStore.load(connection.id) != null
-        else -> runtime.registry.rootUri(connection) != null
+        else -> runtime.registry.rootUri(connection) != null &&
+            (!connection.credentialHandle.isNullOrBlank() || connection.options["accessGranted"].equals("true", true))
     }
 
     private fun rootUri(runtime: StorageRuntime, connection: ProviderConnection): Uri? = when (connection.sourceTypeId) {

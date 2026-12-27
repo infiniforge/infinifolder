@@ -740,7 +740,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         showHomeRoot()
         // A VIEW request is the launch destination. Restoring the previous
         // browser location here can race the request and leave an external item
-        // sitting behind the saved location (often the pin board).
+        // sitting behind the saved location (often the Pinboard).
         val expandingDirectory = intent.action == ACTION_OPEN_BROWSER_DIRECTORY && intent.data != null &&
             intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0
         if (!isExternalResourceRequest(intent) && !expandingDirectory) {
@@ -753,9 +753,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
             } else {
                 val savedRoot = shared.getString("root", null)?.let(Uri::parse)
                 if (savedRoot == null || AppsUri.isAppsUri(savedRoot) || pinBoard.isRoot(savedRoot)) {
-                    // The pin board and installed-apps page are virtual destinations,
+                    // The Pinboard and installed-apps page are virtual destinations,
                     // not useful startup locations. Start in device shared storage
-                    // instead of reopening the pin board from its persisted root.
+                    // instead of reopening the Pinboard from its persisted root.
                     if (savedRoot != null) shared.edit().remove("root").apply()
                     showInternalShared()
                 } else {
@@ -7393,7 +7393,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             tail += rootContainerLinks
                 .filterNot { (_, shortcut) -> NetworkConnectionsDirectory.isConnectionLink(shortcut.targetUri, connections) }
                 .map { (entry, shortcut) -> rootLinkHomeItem(entry, shortcut) }
-            tail += HomeItem("📌", "Pin board", "infini/folder/Pin board", { openPinBoard() },
+            tail += HomeItem("📌", "Pinboard", "infini/folder/Pinboard", { openPinBoard() },
                 treeKey = "pin_board", treeUri = pinBoard.uri, treeExpandable = true,
                 needsAccessBadge = !localProvider.hasAccess())
             tail += HomeItem("📱", "Application public", "Storage exposed by applications", {
@@ -7549,8 +7549,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
         if (localProvider.hasAccess()) { if (onGranted != null) onGranted() else showInternalShared(false); return }
         if (storageAccessDialog?.isShowing == true) return
         val modern = android.os.Build.VERSION.SDK_INT >= 30
-        storageAccessDialog = dialogBuilder().setTitle(if (pinBoardRequest) "Access pin board" else "Access internal shared storage")
-            .setMessage(if (pinBoardRequest && modern) "The pin board is stored in Internal shared storage / infini/folder/Pin board. Enable Allow access to manage all files for InfiniFolder in Android settings to read and update its links."
+        storageAccessDialog = dialogBuilder().setTitle(if (pinBoardRequest) "Access Pinboard" else "Access internal shared storage")
+            .setMessage(if (pinBoardRequest && modern) "The Pinboard is stored in Internal shared storage / infini/folder/Pinboard. Enable Allow access to manage all files for InfiniFolder in Android settings to read and update its links."
                 else if (modern) "To list the actual files and folders, including Downloads, enable Allow access to manage all files for InfiniFolder in Android settings. Android’s folder picker cannot grant the storage root or Downloads. Other apps’ private data stays restricted."
                 else "Allow storage access to browse the files and folders in internal shared storage.")
             .setNegativeButton("Not now", null)
@@ -8983,7 +8983,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             setTextColor(com.infinifolder.theme.ThemeManager.activeTheme.textSecondary)
             minimumWidth = dp(48); minimumHeight = dp(48)
             setPadding(dp(8), dp(4), dp(8), dp(4))
-            contentDescription = "Drop to place $label on the pin board"
+            contentDescription = "Drop to place $label on the Pinboard"
         }
         pinBoardFirstDropSpace?.let { (it.parent as? ViewGroup)?.removeView(it) }
         pinBoardLastDropSpace?.let { (it.parent as? ViewGroup)?.removeView(it) }
@@ -9260,10 +9260,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     refreshPinBoard()
                     if (!homeMode && pinBoard.isRoot(current)) current?.let { load(it) }
                     val summary = when {
-                        created > 0 -> if (created == 1) "Link added to pin board" else "$created links added to pin board"
+                        created > 0 -> if (created == 1) "Link added to Pinboard" else "$created links added to Pinboard"
                         moved > 0 -> "Pin order saved"
-                        existing > 0 && errors.isEmpty() -> "Already on the pin board"
-                        else -> "Could not add links to pin board"
+                        existing > 0 && errors.isEmpty() -> "Already on the Pinboard"
+                        else -> "Could not add links to Pinboard"
                     }
                     if (errors.isEmpty()) Toast.makeText(this, summary, Toast.LENGTH_SHORT).show()
                     else dialogBuilder().setTitle(summary).setMessage(errors.take(8).joinToString("\n") +
@@ -9272,7 +9272,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 }
             } catch (error: Exception) {
                 runOnUiThread { if (!isDestroyed && !isFinishing) Toast.makeText(this,
-                    "Could not update pin board: ${error.message}", Toast.LENGTH_LONG).show() }
+                    "Could not update Pinboard: ${error.message}", Toast.LENGTH_LONG).show() }
             }
         }
     }
@@ -9295,7 +9295,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 runOnUiThread { if (!isDestroyed) refreshPinBoard() }
             } catch (error: Exception) {
                 runOnUiThread { if (!isDestroyed) Toast.makeText(this,
-                    "Could not update pin board: ${error.message}", Toast.LENGTH_LONG).show() }
+                    "Could not update Pinboard: ${error.message}", Toast.LENGTH_LONG).show() }
             }
         }
     }
@@ -9314,7 +9314,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 }
             } catch (error: Exception) {
                 runOnUiThread { if (!isDestroyed) Toast.makeText(this,
-                    "Could not open pin board: ${error.message}", Toast.LENGTH_LONG).show() }
+                    "Could not open Pinboard: ${error.message}", Toast.LENGTH_LONG).show() }
             }
         }
     }

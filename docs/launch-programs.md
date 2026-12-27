@@ -27,7 +27,7 @@ The client calls it off the main thread.
 | `drop-desktop-entry` | Workspace `name`, one-shot `drag` token, `expected` settings, projected `layout`, drop `column` and `row`, and optional `home-callback` Binder. | Returns a transfer activity launch, or `desktopChanged` for repositioning an item already in the workspace. |
 | `register-drag-host` | Home's `lifetime` binder and optional `callback` Binder. | Registers the visible Home for Folder drag events and live updates from the selected workspace directory. Omitting the callback clears that registration and stops the directory watch. |
 | `route-drop` | Workspace `name` and desktop `entry` or one-shot `drag` token. Screen coordinates, optional embedded viewport coordinates, dock/embedded-folder/desktop target or projected drop cell (`column`, `row`, with optional `columnOffsetHalf` and `rowOffsetHalf`), optional `createDockShortcutForNonLinks` boolean, and optional `home-callback` Binder. | For InfiniLaunch-routed drops, moves existing links between the Programs, dock, and desktop trees without a confirmation prompt. When the explicit dock flag is true, dropping an ordinary file or folder on the dock creates a dock `.iflink` and leaves the source in place. Dropping an ordinary item onto the desktop creates a desktop link. Desktop drop placement accepts signed edge-anchored coordinates and half-cell offsets for launcher links, matching the workspace editor. Other Folder destinations retain Folder's transfer behavior. Dock links are inserted at the pointer position and the horizontal strip animates and refreshes. Ordinary InfiniFolder drag behavior is unchanged. |
-| `dock-drop-preview` | `active`, current `screenX`/`screenY`, and (while active) dock-local `localX`/`localY`. | Updates the insertion-gap preview in the embedded dock surface only. It changes no files. InfiniLaunch clears it when the drag leaves the dock or ends. The standalone InfiniFolder pin board remains a separate interface and retains its own insertion feedback. |
+| `dock-drop-preview` | `active`, current `screenX`/`screenY`, and (while active) dock-local `localX`/`localY`. | Updates the insertion-gap preview in the embedded dock surface only. It changes no files. InfiniLaunch clears it when the drag leaves the dock or ends. The standalone InfiniFolder Pinboard remains a separate interface and retains its own insertion feedback. |
 | `remove-desktop-entry` | Workspace `name` and direct-child `entry`. | Moves the item out of the workspace into its recovery directory. |
 | `pin-desktop-shortcut` | Android publisher `package`, `label`, and optional PNG `icon` in Base64. | Writes an `.iflink` whose target is the authoritative `apps://package/<package>` URI and returns its `workspace`, `entry`, and `targetUri`. It does not store an Android shortcut ID. |
 | `pin-folder-shortcut` | InfiniFolder publisher `package`, Folder document `source` from the Android shortcut extras, `label`, and optional Base64 PNG `icon`. | Resolves the document reference and writes a real `.iflink` with the authoritative destination to the active desktop. Returns `workspace`, `entry`, and `targetUri`. |
@@ -265,7 +265,7 @@ is specified.
 shift to make room on insertion or reorder. During an InfiniLaunch drag over the
 dock, the dock-only `dock-drop-preview` operation shows a temporary insertion
 gap; it is cleared when the pointer leaves or the drag ends. The regular
-InfiniFolder pin board is a separate interface with its own animated insertion
+InfiniFolder Pinboard is a separate interface with its own animated insertion
 feedback.
 The file is limited to 4 KiB. Missing, malformed, or unsupported settings use
 the regular embedded layout. Launcher sessions default to a 20% theme tint
@@ -294,7 +294,7 @@ explicit folder/category choices are preserved. Folder shortcuts in the dock use
 this containing-directory setting and keep the destination's identity when their
 icons are restored from cache.
 
-Dock entries omit shortcut/link badges. The Pin board strip and Pin board
+Dock entries omit shortcut/link badges. The Pinboard strip and Pinboard
 listing do the same; ordinary file listings retain link badges. Other badges
 (connection, permissions, hidden/deleted state and app counts) keep their
 existing behavior. This changes presentation only, not link files or opening.

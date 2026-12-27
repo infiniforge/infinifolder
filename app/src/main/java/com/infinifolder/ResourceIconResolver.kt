@@ -395,8 +395,9 @@ class ResourceIconResolver(context: Context) {
             shortcutInfo(entry)?.let { playSystemIcon(it,size) }?.let { return it }
         if (cached.sourceKind == "browser-location") {
             val location = BrowserLocations.find(entry.uri) ?: return null
-            return theme.resolveLogicalIcon(location.iconName, size)
-                ?: FileTypeIcons.folder(size)
+            return if (location.key == "network")
+                theme.resolveFolderIcon(location.title, size) ?: theme.resolveLogicalIcon("folder", size) ?: FileTypeIcons.folder(size)
+            else theme.resolveLogicalIcon(location.iconName, size) ?: FileTypeIcons.folder(size)
         }
         if (cached.sourceKind == "scheme") {
             val target = cached.sourceUri ?: entry.uri
@@ -699,6 +700,8 @@ class ResourceIconResolver(context: Context) {
         return when (location.key) {
             "installed_apps" -> installedApplications(name, size)
             "application_public" -> resolveApplicationPublic(name, size)
+            "network" -> Icon(theme.resolveFolderIcon(name, size) ?: theme.resolveLogicalIcon("folder", size),
+                location.fallback, name, true, source="browser-location")
             "pin_board" -> (if (runtime.local.hasAccess()) resolveTarget(
                 runtime.local.uriFor(File(runtime.local.store.root,PinBoardDirectory.RELATIVE_PATH)),
                 name,true,null,size,mutableSetOf()) else null)

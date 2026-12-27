@@ -2012,9 +2012,9 @@ internal class FolderBrowserController(
                 )
             val pinBoardRef = runtime.provider.refForUri(pinBoardUri)
             if (pinBoardRef != null && runtime.provider.stat(pinBoardRef) is ProviderResult.Success)
-                addRoot(pinBoardUri, "Pin board")
+                addRoot(pinBoardUri, "Pinboard")
         } else if (visible("pin_board"))
-            result += location("pin_board", "Pin board", "Requires internal storage access")
+            result += location("pin_board", "Pinboard", "Requires internal storage access")
 
         if (visible("application_public"))
             result +=

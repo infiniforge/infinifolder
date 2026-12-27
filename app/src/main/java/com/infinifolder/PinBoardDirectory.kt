@@ -39,9 +39,9 @@ internal class PinBoardDirectory(
     private fun <T> ProviderResult<T>.value(): T = when (this) {
         is ProviderResult.Success -> value
         is ProviderResult.Failure -> throw IOException(message, cause)
-        else -> throw IOException("Pin board operation is unavailable")
+        else -> throw IOException("Pinboard operation is unavailable")
     }
-    private fun ref(uri: Uri): ResourceRef = provider.refForUri(uri) ?: throw IOException("Pin board storage is unavailable")
+    private fun ref(uri: Uri): ResourceRef = provider.refForUri(uri) ?: throw IOException("Pinboard storage is unavailable")
 
     private fun ensureDirectory() {
         var parent = ref(local.rootUri)
@@ -71,6 +71,7 @@ internal class PinBoardDirectory(
             }
             migrateLegacyItem(legacy, target)
         }
+        migrateLegacyItem(File(local.store.root, LEGACY_BOARD_RELATIVE_PATH), file)
     }
 
     private fun migrateLegacyItem(source: File, destination: File) {
@@ -187,7 +188,7 @@ internal class PinBoardDirectory(
         items.distinctBy { it.uri }.forEach { entry ->
             try {
                 if (contains(entry.uri)) {
-                    require(isLink(entry)) { "Only .iflink shortcuts can be reordered on the pin board" }
+                    require(isLink(entry)) { "Only .iflink shortcuts can be reordered on the Pinboard" }
                     val current = byUri[entry.uri] ?: throw IOException("The dragged pin changed")
                     placed += current.uri
                     moved++
@@ -248,7 +249,7 @@ internal class PinBoardDirectory(
         recoverOrder()
         entries().filter { pin(it).destination == destination }.forEach { entry ->
             require(!entry.metadata.isDirectory && ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType)) {
-                "Open the pin board directory to remove regular files or folders"
+                "Open the Pinboard directory to remove regular files or folders"
             }
             provider.delete(entry.ref).value()
         }
@@ -284,7 +285,7 @@ internal class PinBoardDirectory(
         val byUri = all.associateBy { it.uri }
         val movingUris = moving.toSet()
         val selected = moving.distinct().map { uri -> byUri[uri]
-            ?: throw IOException("A dragged link changed; refresh the pin board and try again") }
+            ?: throw IOException("A dragged link changed; refresh the Pinboard and try again") }
         if (selected.isEmpty()) return
         val remaining = all.filterNot { it.uri in movingUris }.toMutableList()
         // Dropping on the moving selection's own insertion boundary is a no-op.
@@ -430,7 +431,8 @@ internal class PinBoardDirectory(
     companion object {
         private const val DATA_ROOT = "infini/folder"
         private val LEGACY_DATA_ROOTS = listOf("InfiniFolder", "infinifolder")
-        const val RELATIVE_PATH = "$DATA_ROOT/Pin board"
+        const val RELATIVE_PATH = "$DATA_ROOT/Pinboard"
+        private const val LEGACY_BOARD_RELATIVE_PATH = "$DATA_ROOT/Pin board"
         private val ORDER_PREFIX = Regex("^(\\d+)[ _-]+")
         private const val ORDER_JOURNAL = ".pin-board-order.json"
     }

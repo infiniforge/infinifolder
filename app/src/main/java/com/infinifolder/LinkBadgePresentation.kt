@@ -4,7 +4,7 @@ import android.net.Uri
 import com.infinifolder.storage.LocalStorageProvider
 import java.io.File
 
-/** The dock and Pin board already present their contents as launchers. */
+/** The dock and Pinboard already present their contents as launchers. */
 internal object LinkBadgePresentation {
     fun show(local: LocalStorageProvider, directory: Uri?): Boolean {
         if (directory == null || !local.owns(directory)) return true

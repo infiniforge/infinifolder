@@ -89,7 +89,7 @@ leaving its target intact. Pin-board `.iflink` menus expose Delete link too.
 
 Root tiles, tree entries, pinned page links and launcher links use the shared
 icon resolver and theme logical keys. Stored root links supply their actual link
-entry to tree icon resolution, preserving embedded/URI overrides. The Pin board
+entry to tree icon resolution, preserving embedded/URI overrides. The Pinboard
 page retains directory-cover resolution. Page links opened from the launcher use
 the full browser; actual storage containers retain floating-window behavior.
 
@@ -219,10 +219,10 @@ denied local access to the ordering journal; its screenshot shows shared storage
 locked. A restored preference or link is not proof of an Android permission grant.
 
 Startup/root rendering and return from Android settings check the actual storage
-grant. The pin board stays visible in Virtual root and the tree with a themed
+grant. The Pinboard stays visible in Virtual root and the tree with a themed
 **×** badge when unavailable. The shared access badge also uses × for other
 locations awaiting their own grants. Tapping the item or badge opens the existing
-appropriate access flow; the public pin board requests Android's shared-storage
+appropriate access flow; the public Pinboard requests Android's shared-storage
 permission. Pin creation/drop, unpin, label rename and pin-link deletion check
 access before attempting work. Automatic refresh and page-icon resolution avoid
 probing the inaccessible public board; restored board navigation returns to
@@ -241,10 +241,10 @@ automated tests were added or run. Device checks remain for × in list/grid/tree
 grant/deny/cancel, return to the requested board/action, settings rotation and
 revocation. The owner's manual full-storage grant itself is confirmed.
 
-## Public pin board directory
+## Public Pinboard directory
 
-The compact pin board is a view of **Internal storage → infini → folder → Pin board**.
-Virtual root includes a **Pin board** directory entry. It uses the existing local
+The compact Pinboard is a view of **Internal storage → infini → folder → Pinboard**.
+Virtual root includes a **Pinboard** directory entry. It uses the existing local
 storage provider, `.iflink` format, shared file cards, artwork resolver and rename/
 properties APIs. Normal directory browsing exposes the usual file operations;
 the compact board keeps Open, Rename, Properties and Unpin readily available.
@@ -270,7 +270,7 @@ pin does not open it. Dragging existing board links keeps reorder/swap behavior
 and does not trigger hover navigation or copy the link into another pin's target.
 An empty board shows **Drop here to pin a link** during a single-item in-app drag;
 multi-item drags show a hint to copy into a pinned folder. Dropping onto the public
-Pin board directory itself via Virtual root, tree or breadcrumb creates a link
+Pinboard directory itself via Virtual root, tree or breadcrumb creates a link
 using the same single-item rule. Outside the board, existing transfer rules remain.
 An existing link retains its destination, display name and embedded artwork;
 duplicate targets are skipped, invalid links and write failures are reported.

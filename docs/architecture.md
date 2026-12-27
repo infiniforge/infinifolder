@@ -51,8 +51,10 @@ the legacy `Internal storage/infinifolder/cache` directory are moved when
 possible; conflicting files are left in the legacy directory rather than
 overwritten. Without shared-storage access, app-private external/internal cache
 locations use the same `infini/folder/cache` suffix and migrate their legacy
-cache when present. The public pin board is stored at
-`Internal storage/infini/folder/Pin board`. On first board access, InfiniFolder
+cache when present. The public Pinboard is stored at
+`Internal storage/infini/folder/Pinboard`. On first board access, InfiniFolder
+moves existing data from `infini/folder/Pin board` into `infini/folder/Pinboard`,
+merging conflicts with migrated suffixes and never overwriting files. It also
 merges data from the legacy public `InfiniFolder/` and `infinifolder/` roots
 into `infini/folder/`; name conflicts receive a migrated suffix, never
 replacing existing data. Unfinished-download discovery links and recent

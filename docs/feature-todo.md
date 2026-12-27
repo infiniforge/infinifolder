@@ -181,10 +181,10 @@ changes still need device checks. Ordinary copy/move undo excludes torrents.
 
 ## Persistent pinned container targets
 
-- [ ] Accept public infini/folder/Pin board creation, one-time/retried migration,
+- [ ] Accept public infini/folder/Pinboard creation, one-time/retried migration,
   restart, external file changes, Rename/Properties/Unpin and preserved targets;
   test storage denial, filename conflicts, embedded artwork and link navigation.
-  See [public pin board](navigation-menus-disk-usage.md#public-pin-board-directory).
+  See [public Pinboard](navigation-menus-disk-usage.md#public-pinboard-directory).
 - [ ] Validate pin/unpin, half-size themed icons, horizontal clipping and single-link
   drops onto empty space/empty board, Virtual root, tree, breadcrumbs and the board
   directory in both orientations. Check that batch link creation is rejected,

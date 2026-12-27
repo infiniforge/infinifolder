@@ -62,6 +62,7 @@ import com.infinifolder.PinBoardDirectory
 import com.infinifolder.PullToRefreshScrollView
 import com.infinifolder.ResourceIconResolver
 import com.infinifolder.StorageSearchDialog
+import com.infinifolder.SearchResultsDirectory
 import com.infinifolder.SelectionBreadcrumb
 import com.infinifolder.SelectionBreadcrumbState
 import com.infinifolder.SelectionLocationFallback
@@ -1306,6 +1307,7 @@ internal class FolderBrowserController(
                     uri,
                 )
             }
+        val searchSnapshot = SearchResultsDirectory.snapshot(uri)
         val providerId = headerEntry?.ref?.providerId
         if (!keepListing) {
             showContainerIcon(null)
@@ -1322,7 +1324,7 @@ internal class FolderBrowserController(
                     val ref = runtime.provider.refForUri(uri)
                     phase = "validate provider"
                     val syntheticApplicationPublic = uri == BrowserLocations.uri("application_public")
-                    if (ref == null && !syntheticApplicationPublic)
+                    if (ref == null && !syntheticApplicationPublic && searchSnapshot == null)
                         throw IOException("No storage provider owns this location")
                     phase = "read cached folder artwork"
                     if (!keepListing) headerEntry?.let { entry ->
@@ -1337,6 +1339,10 @@ internal class FolderBrowserController(
                                 ProviderResult.Success(selectionRootEntries())
                             syntheticApplicationPublic ->
                                 ProviderResult.Success(selectionApplicationPublicEntries())
+                            searchSnapshot != null ->
+                                ProviderResult.Success(searchSnapshot.outcome.hits.map { hit ->
+                                    runtime.provider.refForUri(hit.entry.uri)?.let { hit.entry.copy(ref = it) } ?: hit.entry
+                                })
                             else -> runtime.provider.list(requireNotNull(ref))
                         }
                     phase = "handle listing result"
@@ -3653,6 +3659,7 @@ internal class FolderBrowserController(
                 }
             },
             onMove = { hit -> requestSearchMove(hit) },
+            onResults = { resultsUri, resultsName -> show(resultsUri, resultsName) },
         )
     }
 

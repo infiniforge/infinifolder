@@ -37,6 +37,8 @@ import com.infinifolder.overlay.LauncherFileDrags
 import com.infinifolder.theme.ThemeManager
 import com.infinifolder.shortcut.ShortcutInfo
 import java.util.ArrayDeque
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
 
 internal data class StorageSearchHit(
@@ -54,6 +56,28 @@ internal data class StorageSearchOutcome(
     val inaccessibleFolders: Int,
     val cancelled: Boolean,
 )
+
+/** Ephemeral virtual directories that present search hits in the normal browser list. */
+internal object SearchResultsDirectory {
+    const val SCHEME = "infinifolder-search"
+    data class Snapshot(val sourceUri: Uri, val query: String, val outcome: StorageSearchOutcome)
+    private val snapshots = ConcurrentHashMap<String, Snapshot>()
+
+    fun publish(sourceUri: Uri, query: String, outcome: StorageSearchOutcome): Uri {
+        val id = UUID.randomUUID().toString()
+        snapshots[id] = Snapshot(sourceUri, query, outcome)
+        if (snapshots.size > 24) {
+            val excess = snapshots.size - 24
+            snapshots.keys.take(excess).forEach(snapshots::remove)
+        }
+        return Uri.Builder().scheme(SCHEME).authority("results").appendPath(id).build()
+    }
+
+    fun owns(uri: Uri): Boolean = uri.scheme.equals(SCHEME, ignoreCase = true)
+    fun snapshot(uri: Uri): Snapshot? = if (owns(uri)) snapshots[uri.lastPathSegment] else null
+    fun entries(uri: Uri): List<ResourceEntry> = snapshot(uri)?.outcome?.hits?.map { it.entry }.orEmpty()
+    fun displayName(uri: Uri): String? = snapshot(uri)?.let { "Search results: ${it.query}" }
+}
 
 /** Searches provider-backed folders and, optionally, verified archive and filesystem-image roots. */
 internal class StorageSearch(private val runtime: StorageRuntime) {
@@ -207,6 +231,7 @@ internal object StorageSearchDialog {
         onSearchVisibilityChanged: (Boolean) -> Unit = {},
         onOpen: (StorageSearchHit) -> Unit,
         onMove: (StorageSearchHit) -> Unit,
+        onResults: (Uri, String) -> Unit,
     ) {
         val density = context.resources.displayMetrics.density
         val theme = ThemeManager.activeTheme
@@ -461,6 +486,13 @@ internal object StorageSearchDialog {
                         if (outcome.cancelled) append(" • stopped")
                     }
                     status.text = summary
+                    if (outcome.hits.isNotEmpty()) {
+                        val resultsUri = SearchResultsDirectory.publish(rootUri, query, outcome)
+                        val resultsName = SearchResultsDirectory.displayName(resultsUri) ?: "Search results"
+                        closeSearch()
+                        onResults(resultsUri, resultsName)
+                        return@post
+                    }
                     if (outcome.hits.isEmpty()) {
                         resultRows.addView(TextView(context).apply {
                             text = if (outcome.cancelled) "Search stopped." else "No matches found."

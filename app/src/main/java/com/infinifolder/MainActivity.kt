@@ -2037,15 +2037,16 @@ open class MainActivity : Activity(), DebugDumpObserver {
         if (!::createButton.isInitialized) return
         updateFloatingModeAction()
         if (::searchButton.isInitialized) {
-            searchButton.isEnabled = !homeMode && current != null
+            searchButton.isEnabled = !homeMode && current != null && !SearchResultsDirectory.owns(current!!)
             searchButton.alpha = if (searchButton.isEnabled) 1f else .4f
         }
+        val inSearchResults = current?.let(SearchResultsDirectory::owns) ?: false
         val inArchive = current?.let { ArchiveUri.isArchiveUri(it) && !archiveProvider.cachedWritable(it) } ?: false
         val inApps = current?.let { AppsUri.isAppsUri(it) } ?: false
         val inPrivateDownloads = current?.scheme in setOf(com.infinifolder.storage.PartialDownloadsProvider.SCHEME,
             com.infinifolder.storage.RecentExternalLinksProvider.SCHEME)
-        val canWriteDir = !homeMode && current != null && !inArchive && !inApps && !inPrivateDownloads
-        createButton.visibility = if ((homeMode && homePage != "root") || inArchive || inApps || inPrivateDownloads) View.GONE else View.VISIBLE
+        val canWriteDir = !homeMode && current != null && !inSearchResults && !inArchive && !inApps && !inPrivateDownloads
+        createButton.visibility = if ((homeMode && homePage != "root") || inSearchResults || inArchive || inApps || inPrivateDownloads) View.GONE else View.VISIBLE
         createButton.text = if (homeMode) "＋" else "📁+"
         createButton.contentDescription = if (homeMode) "Add saved connection" else "Create directory"
         if (::createLinkButton.isInitialized) {
@@ -2115,6 +2116,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     showDestinationPicker(hit.entry, move = true)
                 else Toast.makeText(this, "This item cannot be moved from its current location", Toast.LENGTH_LONG).show()
             },
+            onResults = { resultsUri, resultsName -> navigate(resultsUri, displayName = resultsName) },
         )
     }
 
@@ -5214,6 +5216,28 @@ open class MainActivity : Activity(), DebugDumpObserver {
     private fun setTextSecondaryColorForTheme(): Int = com.infinifolder.theme.ThemeManager.activeTheme.textSecondary
     private fun load(uri: Uri, loadingAttempt: Int = 0) {
         if (uri == ContainerLinksProvider.ROOT) { showHomeRoot(); return }
+        if (SearchResultsDirectory.owns(uri)) {
+            val snapshot = SearchResultsDirectory.snapshot(uri)
+            if (snapshot == null) {
+                listingIsLoading = false
+                entries = emptyList()
+                status.text = "These search results expired. Search this folder again."
+                renderEntries()
+                return
+            }
+            loadGeneration++
+            homeMode = false
+            listingIsLoading = false
+            listingError = null
+            listingNotice = null
+            entries = snapshot.outcome.hits.map { hit ->
+                knownResourceParents.put(hit.entry.uri, hit.parentUri)
+                hit.entry
+            }
+            renderEntries()
+            status.text = "${entries.size} results for “${snapshot.query}”"
+            return
+        }
         if (pinBoard.isRoot(uri) && !localProvider.hasAccess()) { showHomeRoot(); return }
         val boardLegacy = if (pinBoard.isRoot(uri) && !pinBoard.migrated()) pinnedContainers.toList() else emptyList()
         if (loadingAttempt == 0) cancelEntryActionLoading()

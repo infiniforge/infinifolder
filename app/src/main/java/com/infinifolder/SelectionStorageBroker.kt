@@ -172,6 +172,26 @@ internal class SelectionStorageBroker(private val app: Context) {
                     CollectionScope.discardMedia(directory)
                     Uri.fromFile(directory)
                 }
+                "publish-file" -> {
+                    require(segments.firstOrNull() == "snapshot" && segments.size == 2) { "Collection file is outside snapshot storage" }
+                    val source = Uri.parse(requireNotNull(args.getString("source")))
+                    require(source.scheme == "content" && source.authority == caller + ".infiniselect.documents") { "Collection source must belong to the requesting app" }
+                    val expected = args.getLong("bytes", -1)
+                    val maximum = args.getLong("maximum", -1)
+                    require(maximum in 1..(128L * 1024 * 1024) && expected in 1..maximum) { "Invalid snapshot size" }
+                    val input = app.contentResolver.openInputStream(source) ?: throw FileNotFoundException("Snapshot is unreadable")
+                    val target = input.use { CollectionScope.publishFile(directory, requireNotNull(args.getString("relative")), it, expected, maximum) }
+                    Uri.fromFile(target)
+                }
+                "open-file" -> {
+                    require(segments.firstOrNull() == "snapshot" && segments.size == 2) { "Collection file is outside snapshot storage" }
+                    val target = CollectionScope.mediaFile(directory, requireNotNull(args.getString("relative")))
+                    if (!target.isFile || target.length() !in 1..(128L * 1024 * 1024)) return Bundle()
+                    val document = FileSelectionRelayProvider.register(app, Uri.fromFile(target), target.name,
+                        "application/octet-stream", target.length())
+                    app.grantUriPermission(caller, document, android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    document
+                }
                 "publish-media" -> {
                     require(segments.firstOrNull()=="media") {"Media writes need the caller media namespace"}
                     val source=Uri.parse(requireNotNull(args.getString("source")))

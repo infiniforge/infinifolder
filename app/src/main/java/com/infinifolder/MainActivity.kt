@@ -6862,7 +6862,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 val linkedUri = info?.targetUri?.let(Uri::parse)
                 if (!externalOnly && linkedUri != null &&
                     (BrowserLocations.owns(linkedUri) || ContainerUris.networkType(linkedUri) != null || linkedUri.scheme.equals("magnet", true) ||
-                        linkedUri.scheme.equals("torrent", true) || entry.ref.providerId == containerLinkProvider.id)) {
+                        linkedUri.scheme.equals("torrent", true) || linkedUri.scheme.equals("content", true) ||
+                        linkedUri.scheme.equals("file", true) || entry.ref.providerId == containerLinkProvider.id)) {
                     runOnUiThread {
                         if (!isDestroyed && (linkNavigationToken == null || browserNavigationGeneration == linkNavigationToken)) {
                             revealBrowserAfterExternalLaunch()

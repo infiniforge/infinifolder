@@ -10007,6 +10007,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
     private fun installBreadcrumbDropTarget(view: View, destination: Uri, name: String,
         sourceUri: Uri = destination, kind: String = "breadcrumb",
         onNavigate: () -> Unit = { navigate(destination, displayName = name) }) {
+        // Synthetic browser locations are clickable breadcrumbs but have no storage
+        // provider, so they cannot participate in file drag/drop operations.
+        if (provider.refForUri(destination) == null) return
         val target = DragNavigationTarget(destination, name, sourceUri, kind, onNavigate)
         dragNavigationTargets[view] = target
         if (kind == "breadcrumb") installBreadcrumbDragSource(view, destination, name)

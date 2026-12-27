@@ -1225,6 +1225,18 @@ internal class FolderBrowserController(
             setOnClickListener { action() }
         }
 
+    private fun isSafAccessDenied(uri: Uri, error: Throwable): Boolean {
+        if (!uri.scheme.equals("content", true) || ArchiveUri.isArchiveUri(uri) ||
+            !(DocumentAccess.isTreeUri(uri) || uri.pathSegments.any { it == "document" || it == "tree" })) return false
+        return generateSequence(error) { it.cause }.take(12).any { cause ->
+            if (cause is SecurityException) return@any true
+            val message = cause.message?.lowercase(java.util.Locale.ROOT).orEmpty()
+            message.contains("permission denial") || message.contains("permission denied") ||
+                message.contains("access denied") || message.contains("requires that you obtain access") ||
+                message.contains("not granted")
+        }
+    }
+
     private fun show(uri: Uri, displayName: String? = null, resetRoot: Boolean = false) {
         val navigationRoot = selectionRootUri()
         if (selectionMode && !resetRoot && trail.firstOrNull()?.uri != navigationRoot) {
@@ -1410,6 +1422,13 @@ internal class FolderBrowserController(
                         if (generation == loadGeneration) {
                             if (keepListing) {
                                 scroll.isRefreshing = false
+                                return@onMain
+                            }
+                            if (embedded && !openEmbeddedSelections &&
+                                isSafAccessDenied(uri, error)) {
+                                com.infinifolder.storage.DiagnosticLog.record(
+                                    "floating.browser.saf-regrant-handoff", "location=$uri", error)
+                                launchInMain(uri, inApp = true)
                                 return@onMain
                             }
                             val navigationRoot = selectionRootUri()

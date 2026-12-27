@@ -1008,8 +1008,14 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 }
             } catch (error: Exception) {
                 runOnUiThread {
-                    if (!isFinishing && !isDestroyed && generation == browserNavigationGeneration)
-                        Toast.makeText(this, error.message ?: "Could not open home-screen item", Toast.LENGTH_LONG).show()
+                    if (!isFinishing && !isDestroyed && generation == browserNavigationGeneration) {
+                        if (openDirectory && isRegrantableSafTree(reference, error)) {
+                            openContainerLinkUri(reference, displayNameFor(reference), requireContainer = false,
+                                origin = LinkNavigationOrigin.VIRTUAL_ROOT, knownDirectory = true)
+                        } else {
+                            Toast.makeText(this, error.message ?: "Could not open home-screen item", Toast.LENGTH_LONG).show()
+                        }
+                    }
                 }
             }
         }
@@ -7290,6 +7296,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         listingIsLoading = false
         cancelEntryActionLoading()
         updateEntryLoadingFeedback()
+        if (::fileScroll.isInitialized) fileScroll.isRefreshing = false
         homePage = "root"
         logicalLocationPrefix = null
         currentProgramName = null
@@ -7414,11 +7421,14 @@ open class MainActivity : Activity(), DebugDumpObserver {
             grantedRoots.forEach { uri ->
                 if (SftpUri.isSftpUri(uri) || FtpUri.isFtpUri(uri) || SmbUri.isSmbUri(uri) || WebDavUri.owns(uri) || ArchiveUri.isArchiveUri(uri)) return@forEach
                 if (hasLocalAccess && isPrimaryExternalStorageUri(uri)) return@forEach
-                val name = shared.getString("source_name_${uri}", null) ?: "Storage folder"
+                val name = shared.getString("source_name_${uri}", null)
+                    ?: displayNameFor(uri)?.takeIf { it.isNotBlank() }
+                    ?: "Storage folder"
                 val cachedPath = shared.getString("source_path_v2_${uri}", null)
                 val path = cachedPath ?: name
+                val detail = "SAF access · $path"
                 val key = "authorized_${sourceIdentity(uri)}"
-                discoveredItems += HomeItem("💾", name, path, { openRoot(uri) }, { showAuthorizedRootActions(uri, name) }, key, uri, true, false,
+                discoveredItems += HomeItem("💾", name, detail, { openRoot(uri) }, { showAuthorizedRootActions(uri, name) }, key, uri, true, false,
                     initialUri = uri, treeParentKey = if (isPrimaryExternalStorageUri(uri)) "internal_shared" else null,
                     placeId = resourceIconResolver.storagePlaceId(uri))
                 if (cachedPath == null) {
@@ -7495,7 +7505,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     runOnUiThread {
                         if (!isFinishing && !isDestroyed && homeMode) {
                             val index = homeItems.indexOfFirst { it.treeUri == uri }
-                            if (index >= 0) homeItems[index] = homeItems[index].copy(detail = resolved)
+                            if (index >= 0) homeItems[index] = homeItems[index].copy(detail = "SAF access · $resolved")
                             renderHomeItems()
                         }
                     }

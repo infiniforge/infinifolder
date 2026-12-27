@@ -2049,8 +2049,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
             com.infinifolder.storage.RecentExternalLinksProvider.SCHEME)
         val canWriteDir = !homeMode && current != null && !inSearchResults && !inSafLocations && !inArchive && !inApps && !inPrivateDownloads
         createButton.visibility = if ((homeMode && homePage != "root") || inSearchResults || inSafLocations || inArchive || inApps || inPrivateDownloads) View.GONE else View.VISIBLE
-        createButton.text = if (homeMode) "＋" else "📁+"
-        createButton.contentDescription = if (homeMode) "Add saved connection" else "Create directory"
+        val inNetworkDirectory = !homeMode && current == BrowserLocations.floatingDirectory(BrowserLocations.uri("network")!!, localProvider)
+        createButton.text = when { homeMode -> "＋"; inNetworkDirectory -> "🔗+"; else -> "📁+" }
+        createButton.contentDescription = when { homeMode -> "Add saved connection"; inNetworkDirectory -> "Add link to Network"; else -> "Create directory" }
         if (::createLinkButton.isInitialized) {
             createLinkButton.visibility = if (canWriteDir) View.VISIBLE else View.GONE
             createLinkButton.text = "🔗+"
@@ -2155,6 +2156,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
     private fun onCreateAction() {
         if (current?.let { AppsUri.isAppsUri(it) } == true) return
+        val networkDirectory = BrowserLocations.floatingDirectory(BrowserLocations.uri("network")!!, localProvider)
+        if (!homeMode && current == networkDirectory) {
+            showCreateUriLinkDialog(current, BrowserLocations.uri("network_browse")!!.toString(), forceFolderLink = true)
+            return
+        }
         if (homeMode && homePage == "root") showRootContainerLinkDialog() else if (!homeMode) showCreateDirectoryDialog()
     }
     private fun onEmptyAreaLongPress(): Boolean {
@@ -2471,8 +2477,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
         )
         showPropertiesDialog(entry)
     }
-    private fun showCreateUriLinkDialog(initialFolderUri: Uri? = current, initialUri: String? = null) {
-        if (homeMode && homePage == "root") { showRootContainerLinkDialog(initialUri); return }
+    private fun showCreateUriLinkDialog(initialFolderUri: Uri? = current, initialUri: String? = null, forceFolderLink: Boolean = false) {
+        if (homeMode && homePage == "root" && !forceFolderLink) { showRootContainerLinkDialog(initialUri); return }
         val defaultTargetFolder = initialFolderUri?.takeIf { !ArchiveUri.isArchiveUri(it) && !AppsUri.isAppsUri(it) }
             ?: current?.takeIf { !ArchiveUri.isArchiveUri(it) && !AppsUri.isAppsUri(it) }
             ?: defaultWritableFolderUri()
@@ -2664,6 +2670,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         val isFolderCheck = CheckBox(context).apply {
             text = "Target is a folder"
             setTextColor(setTextColorForTheme())
+            isChecked = forceFolderLink
         }
 
         fun updatePlaceholderIcon(rawUri: String) {
@@ -2874,7 +2881,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
         val scroll = ScrollView(context).apply { addView(layout) }
         val dialog = dialogBuilder()
-            .setTitle("Create Link")
+            .setTitle(if (forceFolderLink) "Add link to Network" else "Create Link")
             .setView(scroll)
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Create", null)
@@ -4783,7 +4790,6 @@ open class MainActivity : Activity(), DebugDumpObserver {
     /** Canonical network route shared by main and hosted browsers. */
     private fun networkAbsoluteBreadcrumbRoute(uri: Uri): List<Pair<Uri, String>>? =
         NetworkConnectionsDirectory.breadcrumbRoute(StorageRuntime.get(this), uri, displayNameFor(uri) ?: "Folder")
-            ?.let { listOf(ContainerLinksProvider.ROOT to "Virtual root") + it }
 
     /** Canonical SAF route shared by the main and hosted browsers. */
     private fun safAbsoluteBreadcrumbRoute(uri: Uri, fallbackName: String): List<Pair<Uri, String>>? =
@@ -4924,11 +4930,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 displayNameFor(uri) ?: "Storage"
             }
             val path = displayPathFor(uri) ?: name
-            val networkDirectory = BrowserLocations.floatingDirectory(BrowserLocations.uri("network")!!, localProvider)
-            val localRoute = if (uri == networkDirectory) listOf(
-                ContainerLinksProvider.ROOT to "Virtual root",
-                BrowserLocations.uri("network")!! to "Network",
-            ) else localAbsoluteBreadcrumbRoute(uri)
+            val localRoute = localAbsoluteBreadcrumbRoute(uri)
             val networkRoute = networkAbsoluteBreadcrumbRoute(uri)
             shared.edit().putString("source_name_${uri}", name).apply()
             shared.edit().putString("source_path_v2_${uri}", path).apply()
@@ -5229,7 +5231,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 listingError = result.exceptionOrNull()?.message
                 renderEntries()
                 status.text = result.fold(
-                    { locations -> if (locations.isEmpty()) "No persisted SAF folder grants found" else "${locations.size} SAF locations" },
+                    { locations -> if (locations.isEmpty()) "No persisted SAF folder grants found" else "${locations.size} granted folders" },
                     { error -> "Could not read SAF grants: ${error.message ?: error.javaClass.simpleName}" },
                 )
             }
@@ -7501,12 +7503,12 @@ open class MainActivity : Activity(), DebugDumpObserver {
     }
 
     private fun safLocationsHomeItem() = HomeItem(
-        "🔐", "SAF locations", "Folders granted through Android’s storage picker",
+        "🔐", "SAF", "Folders granted through Android’s storage picker",
         { openBrowserLocation(BrowserLocations.uri("saf_locations")!!) },
         treeKey = "saf_locations", treeUri = BrowserLocations.uri("saf_locations"), treeExpandable = true,
     )
 
-    /** Keep SAF locations visible immediately in the main root, before slow source discovery finishes. */
+    /** Keep SAF visible immediately in the main root, before slow source discovery finishes. */
     private fun ensureSafLocationsHomeItem() {
         if (homeItems.none { it.treeKey == "saf_locations" }) homeItems += safLocationsHomeItem()
     }
@@ -7919,11 +7921,21 @@ open class MainActivity : Activity(), DebugDumpObserver {
             "installed_apps" -> openInstalledApps()
             "saf_locations" -> openSafLocations()
             "network" -> BrowserLocations.floatingDirectory(uri, localProvider)?.let { openRoot(it, "Network", rememberAuthorizedRoot = false) }
+            "network_browse" -> browseLocalNetworkConnections()
             "partial_downloads" -> openRoot(com.infinifolder.storage.PartialDownloadsProvider.ROOT, rememberAuthorizedRoot=false)
             "external_link_history" -> showExternalLinkHistory()
             "pin_board" -> openPinBoard()
             "virtual-root" -> showHomeRoot()
             else -> Toast.makeText(this, "This browser location has no navigator", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun browseLocalNetworkConnections() {
+        showSmbDiscoveryDialog { server ->
+            showSmbConnectionDialog(
+                initialName = server.name,
+                initialEndpoint = if (server.port == 445) server.host else "${server.host}:${server.port}",
+            )
         }
     }
 
@@ -7935,19 +7947,25 @@ open class MainActivity : Activity(), DebugDumpObserver {
         history.clear()
         historyNames.clear()
         current = null
-        navigate(uri, push = false, displayName = "SAF locations")
+        navigate(uri, push = false, displayName = "SAF")
     }
 
     private fun showHomeItemMenu(item: HomeItem) {
         item.linkEntry?.let { showEntryMenu(it); return }
         val target = BrowserLocations.uri(item.treeKey) ?: item.treeUri ?: item.initialUri
         val actions = mutableListOf("Open")
+        if (homePage == "root" && item.treeKey == "network") actions += "Add link…"
         if (target != null) actions += if (isContainerPinned(target)) "Unpin" else "Pin to top"
         if (homePage == "root" && item.treeKey != null) actions += "Delete link"
         if (item.longAction != null) actions += "More options…"
         showGroupedMenuDialog(item.title, groups=listOf(actions)) { action ->
             when (action) {
                 "Open" -> activateHomeItem(item)
+                "Add link…" -> showCreateUriLinkDialog(
+                    BrowserLocations.floatingDirectory(BrowserLocations.uri("network")!!, localProvider),
+                    BrowserLocations.uri("network_browse")!!.toString(),
+                    forceFolderLink = true,
+                )
                 "More options…" -> item.longAction?.invoke()
                 "Delete link" -> dialogBuilder().setTitle("Delete link ${item.title}?")
                     .setMessage("Remove this shortcut from Virtual root. Files, saved connections and pinned links stay intact. Restore built-in shortcuts from View → Restore Virtual root shortcuts.")

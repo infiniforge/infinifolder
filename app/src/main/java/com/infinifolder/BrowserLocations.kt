@@ -16,11 +16,12 @@ internal object BrowserLocations {
         Location("internal_shared", "Internal shared storage", "drive-harddisk", "📱"),
         Location("application_public", "Application public", "folder-application-public", "▦"),
         Location("installed_apps", "Installed Applications", "start-here-android", "▦"),
-        Location("saf_locations", "SAF locations", "folder", "🔐"),
-        Location("network", "Network", "folder", "📁"),
+        Location("saf_locations", "SAF", "folder-saf", "🔐"),
+        Location("network", "Network", "folder-network", "📁"),
+        Location("network_browse", "Browse local network connections", "folder-network", "🌐"),
         Location("partial_downloads", "Unfinished downloads", "folder-download", "⬇"),
         Location("external_link_history", "Recent external links", "document-open-recent", "🕘"),
-        Location("pin_board", "Pinboard", "folder-bookmark", "📌"),
+        Location("pin_board", "Pinboard", "folder-pinboard", "📌"),
         Location("virtual-root", "Virtual root", "user-home", "🏠")
     ).associateBy { it.key }
     fun forKey(key: String?) = locations[key]

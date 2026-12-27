@@ -30,6 +30,21 @@ internal object NetworkConnectionsDirectory {
         val wantedNames = connections.associateBy(::fileName).keys
         val byName = existing.associateBy { it.metadata.name }
 
+        val browseName = "browse-local-network${ShortcutInfo.SHORTCUT_EXTENSION}"
+        val browseShortcut = ShortcutInfo(
+            targetUri = BrowserLocations.uri("network_browse")!!.toString(),
+            displayNameOverride = "Browse local network connections",
+            targetMimeType = DIRECTORY_MIME,
+            targetIsDirectory = true,
+        )
+        val oldBrowse = byName[browseName]
+        val browseUnchanged = oldBrowse?.let { entry ->
+            readShortcut(runtime, entry)?.let {
+                it.targetUri == browseShortcut.targetUri && it.displayNameOverride == browseShortcut.displayNameOverride && it.targetIsDirectory
+            }
+        } == true
+        if (!browseUnchanged) writeShortcut(runtime, directoryRef, oldBrowse, browseName, browseShortcut)
+
         connections.forEach { connection ->
             val name = fileName(connection)
             val target = rootUri(runtime, connection) ?: return@forEach
@@ -67,11 +82,22 @@ internal object NetworkConnectionsDirectory {
         shortcut?.let { isConnectionLink(it.targetUri, runtime.connections.list()) } == true
     }.getOrDefault(false)
 
-    /** Virtual root -> Network -> connection -> every remote path component. */
+    /** Internal shared storage -> infini -> folder -> Network. */
+    fun directoryBreadcrumbRoute(runtime: StorageRuntime): List<Pair<Uri, String>> {
+        var folder = runtime.local.store.root
+        return buildList {
+            add(runtime.local.rootUri to "Internal shared storage")
+            RELATIVE_PATH.split('/').forEach { component ->
+                folder = File(folder, component)
+                add(runtime.local.uriFor(folder) to component)
+            }
+        }
+    }
+
+    /** Full local Network path -> connection -> every remote path component. */
     fun breadcrumbRoute(runtime: StorageRuntime, uri: Uri, fallbackName: String): List<Pair<Uri, String>>? {
         val bound = ContainerUris.resolve(uri, runtime.connections.list()) ?: return null
         val connection = runtime.connections.list().firstOrNull { it.id == bound.authority } ?: return null
-        val network = BrowserLocations.uri("network") ?: return null
         val remotePath = remotePath(connection, uri)
         if (remotePath != null) {
             val normalized = remotePath.replace('\\', '/').trim('/').split('/').filter(String::isNotEmpty)
@@ -83,7 +109,7 @@ internal object NetworkConnectionsDirectory {
                 val crumbUri = if (index == normalized.lastIndex) uri else withPath(connection, accumulated) ?: return null
                 route += crumbUri to if (crumbUri == uri) fallbackName else component
             }
-            return listOf(network to "Network") + route
+            return directoryBreadcrumbRoute(runtime) + route
         }
 
         val root = rootUri(runtime, connection) ?: return null
@@ -103,7 +129,7 @@ internal object NetworkConnectionsDirectory {
         val route = reversed.asReversed().toMutableList()
         if (route.first().first != root) route.add(0, root to connection.displayName)
         else route[0] = root to connection.displayName
-        return listOf(network to "Network") + route
+        return directoryBreadcrumbRoute(runtime) + route
     }
 
     private fun ensureDirectory(runtime: StorageRuntime): ResourceRef {

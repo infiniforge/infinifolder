@@ -1570,7 +1570,12 @@ internal class FolderBrowserController(
         val rootUri = selectionRootUri()
         val virtualRoot = Crumb(rootUri, "Virtual root")
         if (uri == rootUri) return listOf(virtualRoot)
-        if (BrowserLocations.find(uri) != null) return listOf(virtualRoot, Crumb(uri, displayName))
+        val browserLocation = BrowserLocations.find(uri)
+        if (browserLocation?.key == "network") {
+            return listOf(virtualRoot) + NetworkConnectionsDirectory.directoryBreadcrumbRoute(runtime)
+                .map { (location, name) -> Crumb(location, name) }
+        }
+        if (browserLocation != null) return listOf(virtualRoot, Crumb(uri, displayName))
         NetworkConnectionsDirectory.breadcrumbRoute(runtime, uri, displayName)?.let { networkRoute ->
             return listOf(virtualRoot) + networkRoute.map { (location, name) -> Crumb(location, name) }
         }
@@ -2027,7 +2032,7 @@ internal class FolderBrowserController(
             addRoot(com.infinifolder.apps.AppsUri.ROOT_URI, "Installed Applications")
 
         if (visible("saf_locations"))
-            result += location("saf_locations", "SAF locations", "Folders granted through Android's storage picker")
+            result += location("saf_locations", "SAF", "Folders granted through Android's storage picker")
 
         val snapshot = savedEntries ?: return result
         val liveByUri = result.associateBy { it.uri.normalizeScheme().toString() }

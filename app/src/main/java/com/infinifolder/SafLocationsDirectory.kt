@@ -86,7 +86,7 @@ internal object SafLocationsDirectory {
             }
             path = path.toMutableList().also { items -> items[items.lastIndex] = target to fallbackName }
             val safLocations = BrowserLocations.uri("saf_locations") ?: return null
-            return listOf(safLocations to "SAF locations") + path
+            return listOf(safLocations to "SAF") + path
         }
         return null
     }

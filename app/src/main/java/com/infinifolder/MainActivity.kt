@@ -5064,6 +5064,20 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 openingVirtualDirectoryLabel = null
                 load(uri)
             }
+            if (uri.scheme.equals("content", true) && displayName != null) {
+                val navigationToken = browserNavigationGeneration
+                accessIo.execute {
+                    val safRoute = safAbsoluteBreadcrumbRoute(uri, displayName)
+                    if (safRoute != null) runOnUiThread {
+                        if (isFinishing || isDestroyed || navigationToken != browserNavigationGeneration || current != uri) return@runOnUiThread
+                        history.clear()
+                        historyNames.clear()
+                        history.addAll(safRoute.map { it.first })
+                        historyNames.addAll(safRoute.map { it.second })
+                        renderLocation()
+                    }
+                }
+            }
         } catch (t: Throwable) {
             android.util.Log.e("InfiniFolder", "Error navigating to $uri", t)
             com.infinifolder.storage.DiagnosticLog.record("browser.failure", error = t)

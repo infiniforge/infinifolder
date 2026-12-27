@@ -3346,12 +3346,6 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }
         bindContainerUri(uri, title) { canonical ->
             val target = if (requireContainer) containerUriHint(canonical) else canonical
-            val ref = provider.refForUri(target)
-            if (ref == null) {
-                dialogBuilder().setTitle(title).setMessage("No browsable storage provider is installed for ${uri.scheme} URIs yet. The link can remain on Virtual root until that provider is available.")
-                    .setPositiveButton("OK", null).show()
-                return@bindContainerUri
-            }
             if (knownDirectory && ContainerUris.networkType(canonical) != null && !ArchiveUri.isArchiveUri(target)) {
                 // The saved link already identifies a directory. Navigate immediately
                 // and let the listing show connection progress or an actionable error.
@@ -3362,6 +3356,14 @@ open class MainActivity : Activity(), DebugDumpObserver {
             val generation = ++browserNavigationGeneration
             io.execute {
                 try {
+                    // A stored SAF document URI may have lost its direct grant while a
+                    // persisted tree grant still covers it. Rebuild the document URI
+                    // from that grant before trying the provider, so reconnects work
+                    // without reopening Android's picker.
+                    val effectiveTarget = if (target.scheme.equals("content", true) && !ArchiveUri.isArchiveUri(target))
+                        findAuthorizedDocument(target) ?: target else target
+                    val ref = provider.refForUri(effectiveTarget)
+                        ?: throw UnsupportedOperationException("No browsable storage provider is installed for ${uri.scheme} URIs yet. The link can remain on Virtual root until that provider is available.")
                     val entry = when (val result = provider.stat(ref)) {
                         is ProviderResult.Success -> result.value
                         is ProviderResult.Failure -> throw java.io.IOException(result.message, result.cause)
@@ -3409,11 +3411,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     runOnUiThread {
                         if (!isDestroyed && !isFinishing && generation == browserNavigationGeneration) {
                             when {
-                                isRegrantableSafTree(uri, error) -> {
-                                    com.infinifolder.storage.DiagnosticLog.record("browser.saf.permission-regrant", "uri=$uri", error)
-                                    rootPicker(uri, "tree_permission_regrant")
+                                isRegrantableSafTree(target, error) -> {
+                                    com.infinifolder.storage.DiagnosticLog.record("browser.saf.permission-regrant", "uri=$target", error)
+                                    rootPicker(target, "tree_permission_regrant")
                                 }
-                                com.infinifolder.viewer.CacheFailureUi.offerCopy(this, error, uri) -> Unit
+                                com.infinifolder.viewer.CacheFailureUi.offerCopy(this, error, target) -> Unit
                                 else -> dialogBuilder().setTitle("Cannot browse $title")
                                     .setMessage(error.message ?: "Folder access failed")
                                     .setPositiveButton("OK", null).show()
@@ -4593,6 +4595,33 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 if (treeVisible && isCompactPortrait()) setTreeVisible(false)
                 openRoot(uri, "Application public", false)
                 discoverDocumentProviderRoots()
+                return
+            }
+            if (requestedKey == "tree_permission_regrant") {
+                if (!persisted || (grants and Intent.FLAG_GRANT_READ_URI_PERMISSION) == 0) {
+                    Toast.makeText(this, "Android did not retain access. Try choosing the linked folder again.", Toast.LENGTH_LONG).show()
+                    return
+                }
+                val target = expected
+                if (target == null) {
+                    Toast.makeText(this, "Access was saved. Open the link again to continue.", Toast.LENGTH_LONG).show()
+                    return
+                }
+                accessIo.execute {
+                    val authorized = findAuthorizedDocument(target)
+                    runOnUiThread {
+                        if (isFinishing || isDestroyed) return@runOnUiThread
+                        if (authorized == null) {
+                            Toast.makeText(this, "Choose a folder that contains the linked item.", Toast.LENGTH_LONG).show()
+                            return@runOnUiThread
+                        }
+                        if (treeVisible && isCompactPortrait()) setTreeVisible(false)
+                        shared.edit().putString("root", authorized.toString()).apply()
+                        openRoot(authorized)
+                        rebuildTreeRoots()
+                        resolveExistingHomeGrants()
+                    }
+                }
                 return
             }
             requestedKey?.let { key ->

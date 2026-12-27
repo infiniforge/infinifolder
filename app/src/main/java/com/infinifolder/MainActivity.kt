@@ -7302,14 +7302,6 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
         fun buildStaticTailItems(): List<HomeItem> {
             val tail = mutableListOf<HomeItem>()
-            tail += HomeItem("⬇", "Unfinished downloads", "Links to downloads found while browsing", {
-                openRoot(com.infinifolder.storage.PartialDownloadsProvider.ROOT, rememberAuthorizedRoot = false)
-            }, treeKey = "partial_downloads", treeUri = com.infinifolder.storage.PartialDownloadsProvider.ROOT,
-                treeExpandable = true)
-            tail += HomeItem("🕘", "Recent external links", "Links to recently opened external files and URIs", {
-                showExternalLinkHistory()
-            }, treeKey = "external_link_history", treeUri = com.infinifolder.storage.RecentExternalLinksProvider.ROOT,
-                treeExpandable = true)
             savedConnections().forEach { connection ->
                 if (shared.getBoolean("root_link_migrated_${connection.id}", false)) return@forEach
                 val source = providerRegistry.sourceTypes().firstOrNull { it.id == connection.sourceTypeId }

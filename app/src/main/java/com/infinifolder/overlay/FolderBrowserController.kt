@@ -1982,21 +1982,6 @@ internal class FolderBrowserController(
                 addRoot(uri, connection.displayName, connection.endpoint.orEmpty())
             }
 
-        if (visible("partial_downloads"))
-            result +=
-                location(
-                    "partial_downloads",
-                    "Unfinished downloads",
-                    "Continuable downloads found while browsing",
-                )
-        if (visible("external_link_history"))
-            result +=
-                location(
-                    "external_link_history",
-                    "Recent external links",
-                    "Files and URIs opened from other apps",
-                )
-
         runCatching {
             val ref =
                 runtime.containerLinks.refForUri(

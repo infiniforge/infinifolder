@@ -16,6 +16,7 @@ internal object BrowserLocations {
         Location("internal_shared", "Internal shared storage", "drive-harddisk", "📱"),
         Location("application_public", "Application public", "folder-application-public", "▦"),
         Location("installed_apps", "Installed Applications", "start-here-android", "▦"),
+        Location("saf_locations", "SAF locations", "folder-remote", "🔐"),
         Location("partial_downloads", "Unfinished downloads", "folder-download", "⬇"),
         Location("external_link_history", "Recent external links", "document-open-recent", "🕘"),
         Location("pin_board", "Pin board", "folder-bookmark", "📌"),
@@ -29,6 +30,7 @@ internal object BrowserLocations {
         "internal_shared" -> local.rootUri
         "pin_board" -> local.uriFor(File(local.store.root, PinBoardDirectory.RELATIVE_PATH))
         "installed_apps" -> AppsUri.ROOT_URI
+        "saf_locations" -> uri
         "partial_downloads" -> PartialDownloadsProvider.ROOT
         "external_link_history" -> RecentExternalLinksProvider.ROOT
         "virtual-root" -> ContainerLinksProvider.ROOT

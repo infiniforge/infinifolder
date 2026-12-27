@@ -61,6 +61,7 @@ import com.infinifolder.MainActivity
 import com.infinifolder.PinBoardDirectory
 import com.infinifolder.PullToRefreshScrollView
 import com.infinifolder.ResourceIconResolver
+import com.infinifolder.SafLocationsDirectory
 import com.infinifolder.StorageSearchDialog
 import com.infinifolder.SearchResultsDirectory
 import com.infinifolder.SelectionBreadcrumb
@@ -1324,7 +1325,8 @@ internal class FolderBrowserController(
                     val ref = runtime.provider.refForUri(uri)
                     phase = "validate provider"
                     val syntheticApplicationPublic = uri == BrowserLocations.uri("application_public")
-                    if (ref == null && !syntheticApplicationPublic && searchSnapshot == null)
+                    val syntheticSafLocations = BrowserLocations.find(uri)?.key == "saf_locations"
+                    if (ref == null && !syntheticApplicationPublic && !syntheticSafLocations && searchSnapshot == null)
                         throw IOException("No storage provider owns this location")
                     phase = "read cached folder artwork"
                     if (!keepListing) headerEntry?.let { entry ->
@@ -1339,6 +1341,8 @@ internal class FolderBrowserController(
                                 ProviderResult.Success(selectionRootEntries())
                             syntheticApplicationPublic ->
                                 ProviderResult.Success(selectionApplicationPublicEntries())
+                            syntheticSafLocations ->
+                                ProviderResult.Success(SafLocationsDirectory.entries(this, runtime))
                             searchSnapshot != null ->
                                 ProviderResult.Success(searchSnapshot.outcome.hits.map { hit ->
                                     runtime.provider.refForUri(hit.entry.uri)?.let { hit.entry.copy(ref = it) } ?: hit.entry
@@ -1957,8 +1961,8 @@ internal class FolderBrowserController(
                     )
         }
 
-        // Include mounted secondary volumes when the app has direct access. SAF-granted
-        // roots below cover SD cards and providers that need an explicit tree grant.
+        // Include mounted secondary volumes when the app has direct access. Persisted
+        // SAF grants are grouped under the dedicated SAF locations directory below.
         if (localAccess)
             runCatching {
                 getSystemService(StorageManager::class.java)
@@ -1977,25 +1981,8 @@ internal class FolderBrowserController(
                     }
             }
 
-        runCatching {
-            io.github.gretchycat.infiniselect.StorageAccess.persistedPermissions(this)
-                .filter { it.isReadPermission && DocumentAccess.isTreeUri(it.uri) }
-                .forEach { permission ->
-                    val uri = permission.uri
-                    val documentId =
-                        runCatching { DocumentAccess.getTreeDocumentId(uri) }
-                            .getOrNull()
-                            .orEmpty()
-                    if (localAccess && documentId == "primary:") return@forEach
-                    val savedName = prefs.getString("source_name_$uri", null)
-                    val inferredName =
-                        documentId.substringAfter(':').substringAfterLast('/').ifBlank {
-                            uri.authority?.substringBefore('.')?.replaceFirstChar(Char::uppercase)
-                                ?: "Storage folder"
-                        }
-                    addRoot(uri, savedName?.takeIf(String::isNotBlank) ?: inferredName)
-                }
-        }
+        if ("saf_locations" !in hidden)
+            result += location("saf_locations", "SAF locations", "Folders granted through Android's storage picker")
 
         // Saved remote connections are shown without probing the network. Connection
         // errors appear only after the user opens a connection.
@@ -3018,6 +3005,7 @@ internal class FolderBrowserController(
                         )
                     "installed_apps" ->
                         show(com.infinifolder.apps.AppsUri.ROOT_URI, entry.metadata.name)
+                    "saf_locations" -> show(entry.uri, entry.metadata.name)
                     "virtual-root" ->
                         show(
                             com.infinifolder.storage.ContainerLinksProvider.ROOT,

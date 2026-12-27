@@ -2037,16 +2037,18 @@ open class MainActivity : Activity(), DebugDumpObserver {
         if (!::createButton.isInitialized) return
         updateFloatingModeAction()
         if (::searchButton.isInitialized) {
-            searchButton.isEnabled = !homeMode && current != null && !SearchResultsDirectory.owns(current!!)
+            searchButton.isEnabled = !homeMode && current != null && !SearchResultsDirectory.owns(current!!) &&
+                BrowserLocations.find(current!!)?.key != "saf_locations"
             searchButton.alpha = if (searchButton.isEnabled) 1f else .4f
         }
         val inSearchResults = current?.let(SearchResultsDirectory::owns) ?: false
+        val inSafLocations = current?.let { BrowserLocations.find(it)?.key == "saf_locations" } ?: false
         val inArchive = current?.let { ArchiveUri.isArchiveUri(it) && !archiveProvider.cachedWritable(it) } ?: false
         val inApps = current?.let { AppsUri.isAppsUri(it) } ?: false
         val inPrivateDownloads = current?.scheme in setOf(com.infinifolder.storage.PartialDownloadsProvider.SCHEME,
             com.infinifolder.storage.RecentExternalLinksProvider.SCHEME)
-        val canWriteDir = !homeMode && current != null && !inSearchResults && !inArchive && !inApps && !inPrivateDownloads
-        createButton.visibility = if ((homeMode && homePage != "root") || inSearchResults || inArchive || inApps || inPrivateDownloads) View.GONE else View.VISIBLE
+        val canWriteDir = !homeMode && current != null && !inSearchResults && !inSafLocations && !inArchive && !inApps && !inPrivateDownloads
+        createButton.visibility = if ((homeMode && homePage != "root") || inSearchResults || inSafLocations || inArchive || inApps || inPrivateDownloads) View.GONE else View.VISIBLE
         createButton.text = if (homeMode) "＋" else "📁+"
         createButton.contentDescription = if (homeMode) "Add saved connection" else "Create directory"
         if (::createLinkButton.isInitialized) {
@@ -4816,6 +4818,31 @@ open class MainActivity : Activity(), DebugDumpObserver {
         return result
     }
 
+    /** Use the SAF provider's document path so linked directories keep every exposed ancestor. */
+    private fun safAbsoluteBreadcrumbRoute(uri: Uri, fallbackName: String): List<Pair<Uri, String>>? {
+        if (!uri.scheme.equals("content", true) || ArchiveUri.isArchiveUri(uri) ||
+            !(uri.pathSegments.any { it == "document" } || uri.pathSegments.any { it == "tree" }) ||
+            Build.VERSION.SDK_INT < 26) return null
+        val authorized = findAuthorizedDocument(uri) ?: return null
+        if (!DocumentAccess.isTreeUri(authorized)) return null
+        val documentIds = runCatching {
+            DocumentAccess.findDocumentPath(contentResolver, authorized)?.path
+        }.getOrNull().orEmpty()
+        if (documentIds.isEmpty()) return null
+        val route = documentIds.mapNotNull { documentId ->
+            val documentUri = runCatching {
+                DocumentAccess.buildDocumentUriUsingTree(authorized, documentId)
+            }.getOrNull() ?: return@mapNotNull null
+            val name = runCatching {
+                DocumentAccess.displayName(this, documentUri)
+            }.getOrNull()?.takeIf(String::isNotBlank)
+                ?: if (documentId == documentIds.last()) fallbackName
+                else documentId.substringAfter(':').substringAfterLast('/').ifBlank { documentId }
+            documentUri to name
+        }
+        return route.takeIf { it.isNotEmpty() }
+    }
+
     /** Walk provider parents to make an absolute route for a link target on other storage. */
     private fun absoluteBreadcrumbRoute(
         uri: Uri,
@@ -4824,6 +4851,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
     ): List<Pair<Uri, String>> {
         networkAbsoluteBreadcrumbRoute(uri)?.let { return it }
         localAbsoluteBreadcrumbRoute(uri)?.let { return it }
+        safAbsoluteBreadcrumbRoute(uri, fallbackName)?.let { return it }
         val initialRef = provider.refForUri(uri) ?: return listOf(uri to fallbackName)
         val reversed = mutableListOf<Pair<Uri, String>>()
         val seen = mutableSetOf<String>()
@@ -4902,6 +4930,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
     }
 
     private fun openRoot(uri: Uri, logicalPrefix: String? = null, rememberAuthorizedRoot: Boolean = true) {
+        if (BrowserLocations.find(uri)?.key == "saf_locations") { openSafLocations(); return }
         if (uri == ContainerLinksProvider.ROOT) { showHomeRoot(); return }
         if (uri == com.infinifolder.storage.PartialDownloadsProvider.ROOT ||
             uri == com.infinifolder.storage.RecentExternalLinksProvider.ROOT) {
@@ -5214,8 +5243,37 @@ open class MainActivity : Activity(), DebugDumpObserver {
     }
     private fun setTextColorForTheme(): Int = com.infinifolder.theme.ThemeManager.activeTheme.textPrimary
     private fun setTextSecondaryColorForTheme(): Int = com.infinifolder.theme.ThemeManager.activeTheme.textSecondary
+    private fun loadSafLocations(uri: Uri) {
+        val requestGeneration = ++loadGeneration
+        homeMode = false
+        listingIsLoading = true
+        listingError = null
+        listingNotice = null
+        entries = emptyList()
+        status.text = "Reading Android SAF grants…"
+        renderEntries()
+        io.execute {
+            val result = runCatching { SafLocationsDirectory.entries(this, StorageRuntime.get(this)) }
+            runOnUiThread {
+                if (isFinishing || isDestroyed || requestGeneration != loadGeneration || current != uri) return@runOnUiThread
+                entries = result.getOrDefault(emptyList())
+                listingIsLoading = false
+                listingError = result.exceptionOrNull()?.message
+                renderEntries()
+                status.text = result.fold(
+                    { locations -> if (locations.isEmpty()) "No persisted SAF folder grants found" else "${locations.size} SAF locations" },
+                    { error -> "Could not read SAF grants: ${error.message ?: error.javaClass.simpleName}" },
+                )
+            }
+        }
+    }
+
     private fun load(uri: Uri, loadingAttempt: Int = 0) {
         if (uri == ContainerLinksProvider.ROOT) { showHomeRoot(); return }
+        if (BrowserLocations.find(uri)?.key == "saf_locations") {
+            loadSafLocations(uri)
+            return
+        }
         if (SearchResultsDirectory.owns(uri)) {
             val snapshot = SearchResultsDirectory.snapshot(uri)
             if (snapshot == null) {
@@ -7330,6 +7388,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         clearEntryContentViews()
         shared.edit().remove("tree_source_installed_apps").apply()
         updateHomeStorageAccessBadges()
+        ensureSafLocationsHomeItem()
 
         fun buildStaticTailItems(): List<HomeItem> {
             val tail = mutableListOf<HomeItem>()
@@ -7401,6 +7460,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             tail += HomeItem("📲", "Installed Applications", "Programs installed on the system", {
                 openInstalledApps()
             }, treeKey = "installed_apps", treeUri = AppsUri.ROOT_URI, treeExpandable = true)
+            tail += safLocationsHomeItem()
             return tail
         }
 
@@ -7420,55 +7480,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 shortcut?.let { entry to it }
             }
             val hasLocalAccess = localProvider.hasAccess()
-            val grantedRoots = try {
-                StorageAccess.persistedPermissions(this)
-                    .filter { it.isReadPermission && it.uri.pathSegments.contains("tree") }
-                    .map { it.uri }
-                    .filterNot { AppDocumentSources.isAppAuthority(it) || AppsUri.isAppsUri(it) || SftpUri.isSftpUri(it) || FtpUri.isFtpUri(it) || SmbUri.isSmbUri(it) || WebDavUri.owns(it) || ArchiveUri.isArchiveUri(it) }
-                    .distinctBy(::sourceIdentity)
-                    .toMutableList()
-            } catch (_: Exception) {
-                mutableListOf()
-            }
-            shared.getString("root", null)?.let { rootString ->
-                val uri = Uri.parse(rootString)
-                if (AppsUri.isAppsUri(uri) || SftpUri.isSftpUri(uri) || FtpUri.isFtpUri(uri) || SmbUri.isSmbUri(uri) || WebDavUri.owns(uri) || ArchiveUri.isArchiveUri(uri)) {
-                    // Virtual / remote roots are not SAF document trees
-                } else if (!localProvider.owns(uri) && !AppDocumentSources.isAppAuthority(uri) &&
-                    grantedRoots.none { sourceIdentity(it) == sourceIdentity(uri) }) {
-                    grantedRoots.add(uri)
-                }
-            }
-
             val discoveredItems = mutableListOf<HomeItem>()
-            val pathsToResolve = mutableListOf<Pair<Uri, String>>()
-            grantedRoots.forEach { uri ->
-                if (SftpUri.isSftpUri(uri) || FtpUri.isFtpUri(uri) || SmbUri.isSmbUri(uri) || WebDavUri.owns(uri) || ArchiveUri.isArchiveUri(uri)) return@forEach
-                if (hasLocalAccess && isPrimaryExternalStorageUri(uri) && uriDocumentId(uri) == "primary:") return@forEach
-                val name = shared.getString("source_name_${uri}", null) ?: "SAF folder"
-                val cachedPath = shared.getString("source_path_v2_${uri}", null)
-                val path = cachedPath ?: name
-                val detail = "SAF access · $path"
-                val key = "authorized_${sourceIdentity(uri)}"
-                discoveredItems += HomeItem(
-                    icon = "💾",
-                    title = name,
-                    detail = detail,
-                    action = { openRoot(uri) },
-                    longAction = { showAuthorizedRootActions(uri, name) },
-                    treeKey = key,
-                    treeUri = uri,
-                    treeExpandable = true,
-                    showInHome = true,
-                    initialUri = uri,
-                    treeParentKey = null,
-                    placeId = resourceIconResolver.storagePlaceId(uri),
-                )
-                if (cachedPath == null) {
-                    pathsToResolve += uri to name
-                }
-            }
-
             try {
                 getSystemService(StorageManager::class.java)?.storageVolumes?.forEach { volume ->
                     val mounted = volume.state == Environment.MEDIA_MOUNTED || volume.state == Environment.MEDIA_MOUNTED_READ_ONLY
@@ -7531,29 +7543,19 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 refreshInstalledAppsTree()
             }
 
-            pathsToResolve.forEach { (uri, fallbackName) ->
-                io.execute {
-                    val resolvedName = displayNameFor(uri)?.takeIf { it.isNotBlank() } ?: fallbackName
-                    val resolvedPath = displayPathFor(uri) ?: resolvedName
-                    shared.edit()
-                        .putString("source_name_${uri}", resolvedName)
-                        .putString("source_path_v2_${uri}", resolvedPath)
-                        .apply()
-                    runOnUiThread {
-                        if (!isFinishing && !isDestroyed && homeMode) {
-                            val index = homeItems.indexOfFirst { it.treeUri == uri }
-                            if (index >= 0) homeItems[index] = homeItems[index].copy(
-                                title = resolvedName,
-                                detail = "SAF access · $resolvedPath",
-                                longAction = { showAuthorizedRootActions(uri, resolvedName) },
-                            )
-                            renderHomeItems()
-                        }
-                    }
-                }
-            }
         }
     }
+    private fun safLocationsHomeItem() = HomeItem(
+        "🔐", "SAF locations", "Folders granted through Android’s storage picker",
+        { openBrowserLocation(BrowserLocations.uri("saf_locations")!!) },
+        treeKey = "saf_locations", treeUri = BrowserLocations.uri("saf_locations"), treeExpandable = true,
+    )
+
+    /** Keep SAF locations visible immediately in the main root, before slow source discovery finishes. */
+    private fun ensureSafLocationsHomeItem() {
+        if (homeItems.none { it.treeKey == "saf_locations" }) homeItems += safLocationsHomeItem()
+    }
+
     private fun refreshInstalledAppsTree() {
         val generation = ++appsListGeneration
         io.execute {
@@ -7960,12 +7962,24 @@ open class MainActivity : Activity(), DebugDumpObserver {
             "internal_shared" -> showInternalShared()
             "application_public" -> showApplicationPublic()
             "installed_apps" -> openInstalledApps()
+            "saf_locations" -> openSafLocations()
             "partial_downloads" -> openRoot(com.infinifolder.storage.PartialDownloadsProvider.ROOT, rememberAuthorizedRoot=false)
             "external_link_history" -> showExternalLinkHistory()
             "pin_board" -> openPinBoard()
             "virtual-root" -> showHomeRoot()
             else -> Toast.makeText(this, "This browser location has no navigator", Toast.LENGTH_LONG).show()
         }
+    }
+
+    private fun openSafLocations() {
+        val uri = BrowserLocations.uri("saf_locations") ?: return
+        homeMode = false
+        logicalLocationPrefix = null
+        currentProgramName = null
+        history.clear()
+        historyNames.clear()
+        current = null
+        navigate(uri, push = false, displayName = "SAF locations")
     }
 
     private fun showHomeItemMenu(item: HomeItem) {
@@ -16777,7 +16791,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
     private fun dialogContext() = ContextThemeWrapper(this, if (dark) R.style.AppTheme_Dark else R.style.AppTheme)
     private fun dialogBuilder() = android.app.AlertDialog.Builder(dialogContext())
     private fun displayNameFor(treeUri: Uri): String? = try {
-        if (treeUri == ContainerLinksProvider.ROOT) "Virtual root" else
+        BrowserLocations.find(treeUri)?.title ?: if (treeUri == ContainerLinksProvider.ROOT) "Virtual root" else
         if (treeUri == com.infinifolder.storage.PartialDownloadsProvider.ROOT) "Unfinished downloads" else
         if (treeUri == com.infinifolder.storage.RecentExternalLinksProvider.ROOT) "Recent external links" else
         if (AppsUri.isAppsUri(treeUri)) {

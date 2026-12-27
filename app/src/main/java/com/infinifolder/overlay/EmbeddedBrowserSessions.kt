@@ -190,6 +190,7 @@ internal class EmbeddedBrowserSessions(private val app: Context) {
                 context,
                 embedded = true,
                 openEmbeddedSelections = caller == com.infinifolder.LaunchProgramsBroker.CALLER,
+                viewModeOwnerPackage = caller,
                 attachView = { view, params ->
                     setupStep("view attachment") { host.setView(view, params.width, params.height) }
                 },

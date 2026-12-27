@@ -20,6 +20,7 @@
         <package android:name="com.infinimedia" />
         <package android:name="com.infiniscribe" />
         <package android:name="com.infinimesh" />
+        <package android:name="com.infiniplay" />
         <intent>
             <action android:name="android.intent.action.MAIN" />
             <category android:name="android.intent.category.HOME" />
@@ -167,6 +168,6 @@
         <service
             android:name=".overlay.FloatingContainerService"
             android:exported="false" />
-        <meta-data android:name="com.infinifolder.CACHE_COPY_HANDLER" android:value="com.infinifolder.MainActivity" />
+        <meta-data android:name="com.infinifolder.CACHE_COPY_HANDLER" android:value="com.infinifolder.DesktopTransferActivity" />
     </application>
 </manifest>

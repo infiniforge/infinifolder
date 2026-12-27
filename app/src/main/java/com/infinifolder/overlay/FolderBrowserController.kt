@@ -106,6 +106,7 @@ internal class FolderBrowserController(
     private val updateAttachedWindow: ((View, WindowManager.LayoutParams) -> Unit)? = null,
     private val setWindowBackgroundBlurRadius: ((Int) -> Unit)? = null,
     private val openEmbeddedSelections: Boolean = false,
+    private val viewModeOwnerPackage: String? = null,
 ) : ContextWrapper(context) {
     private lateinit var windows: WindowManager
     private lateinit var runtime: StorageRuntime
@@ -302,7 +303,7 @@ internal class FolderBrowserController(
     }
 
     private fun savedViewMode(): BrowserViewMode {
-        val preferences = getSharedPreferences("floating_window", MODE_PRIVATE)
+        val preferences = getSharedPreferences(viewModePreferencesName(), MODE_PRIVATE)
         return BrowserViewMode.fromPreference(
             preferences.getString("view_mode", null),
             preferences.getBoolean("icon_mode", true),
@@ -313,12 +314,17 @@ internal class FolderBrowserController(
         defaultViewMode = mode
         viewMode = mode
         updateViewModeToggleLabel()
-        getSharedPreferences("floating_window", MODE_PRIVATE)
+        getSharedPreferences(viewModePreferencesName(), MODE_PRIVATE)
             .edit()
             .putString("view_mode", mode.name)
             .putBoolean("icon_mode", mode.showsIcons)
             .apply()
     }
+
+    private fun viewModePreferencesName(): String =
+        viewModeOwnerPackage?.takeIf { it != packageName }
+            ?.let { "floating_window_view_${Uri.encode(it)}" }
+            ?: "floating_window"
 
     private fun updateViewModeToggleLabel() {
         val toggle = viewModeToggle as? TextView ?: return
@@ -3647,11 +3653,14 @@ internal class FolderBrowserController(
     }
 
     private fun requestSearchMove(hit: com.infinifolder.StorageSearchHit) {
-        val request = Intent(this, MainActivity::class.java)
-            .setAction(MainActivity.ACTION_MOVE_SEARCH_RESULT)
-            .setData(hit.entry.uri)
-            .putExtra(MainActivity.EXTRA_MOVE_SOURCE_PARENT, hit.parentUri.toString())
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val token = DesktopTransferRequests.register(DesktopTransferRequests.Request(
+            source = hit.entry.uri, workspace = hit.parentUri, destination = null,
+            move = true, changed = null,
+        ))
+        val request = Intent(this, com.infinifolder.DesktopTransferActivity::class.java)
+            .setAction(DesktopTransferRequests.ACTION)
+            .putExtra(DesktopTransferRequests.TOKEN, token)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         runCatching { startActivity(request) }
             .onFailure { error ->
                 Toast.makeText(this, error.message ?: "Could not start moving this item", Toast.LENGTH_LONG).show()
@@ -4075,7 +4084,7 @@ internal class FolderBrowserController(
             else -> "Remove ${entry.metadata.name}?"
         }
         val message = when {
-            isDirectory -> "This removes '${entry.metadata.name}' and everything inside it."
+            isDirectory -> "This will recursively delete '${entry.metadata.name}' and all files and folders inside it. This cannot be undone."
             isLink -> "Only this link is removed. Its target stays untouched."
             else -> "This cannot be undone."
         }
@@ -4174,7 +4183,7 @@ internal class FolderBrowserController(
             val actions = buildList<Pair<String, () -> Unit>> {
                 add("Add to home screen" to {
                     if (!LauncherFileDrags.addToHome(entry.uri)) {
-                        launchMainEntryAction(entry.uri, MainActivity.ACTION_OVERLAY_ADD_TO_HOME)
+                        launchEmbeddedAction(entry.uri, MainActivity.ACTION_OVERLAY_ADD_TO_HOME)
                     }
                 })
                 if (canQueueMedia) add(
@@ -4183,39 +4192,26 @@ internal class FolderBrowserController(
                     launchEmbeddedAction(requireNotNull(queueTarget).uri, MainActivity.ACTION_OVERLAY_QUEUE_AUDIO)
                 })
                 if (canOpenLinkFileInScribe) add("Open link file in InfiniScribe" to {
-                    if (embedded) launchEmbeddedAction(entry.uri, MainActivity.ACTION_OVERLAY_OPEN_LINK_IN_SCRIBE)
-                    else launchMainEntryAction(entry.uri, MainActivity.ACTION_OVERLAY_OPEN_LINK_IN_SCRIBE)
+                    launchEmbeddedAction(entry.uri, MainActivity.ACTION_OVERLAY_OPEN_LINK_IN_SCRIBE)
                 })
                 if (embedded && openEmbeddedSelections) callerFileActions.forEach { callerAction ->
                     add(callerAction.label to { selectEntry(entry, callerAction.id) })
                 }
                 if (!AppsUri.isAppUri(entry.uri)) {
                     add("Change icon" to {
-                        launchMainEntryAction(entry.uri, MainActivity.ACTION_OVERLAY_CHANGE_ICON)
+                        launchEmbeddedAction(entry.uri, MainActivity.ACTION_OVERLAY_CHANGE_ICON)
                     })
-                    // Embedded Programs removal stays in this surface through confirmation and completion.
-                    if (embedded && openEmbeddedSelections) add("Remove" to {
+                    // Keep confirmation and completion in the originating browser surface.
+                    add("Remove" to {
                         confirmEmbeddedRemove(entry, anchor)
-                    }) else add("Remove" to {
-                        launchMainEntryAction(entry.uri, MainActivity.ACTION_OVERLAY_REMOVE_ENTRY)
                     })
                 }
                 if (targetUri != null) {
                     add("Program info" to {
-                        launchMainEntryAction(targetUri, MainActivity.ACTION_OVERLAY_SHOW_APP_INFO)
+                        launchEmbeddedAction(targetUri, MainActivity.ACTION_OVERLAY_SHOW_APP_INFO)
                     })
                     add("Properties" to {
-                        val propertiesActivity = if (embedded && openEmbeddedSelections)
-                            EmbeddedActionActivity::class.java else MainActivity::class.java
-                        runCatching {
-                            this@FolderBrowserController.startActivity(Intent(this@FolderBrowserController, propertiesActivity).apply {
-                                action = MainActivity.ACTION_OVERLAY_SHOW_PROPERTIES
-                                data = entry.uri
-                                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                            })
-                        }.onFailure { error -> onMain {
-                            Toast.makeText(this@FolderBrowserController, error.message ?: "Could not open properties", Toast.LENGTH_LONG).show()
-                        } }
+                        launchEmbeddedAction(entry.uri, MainActivity.ACTION_OVERLAY_SHOW_PROPERTIES)
                     })
                     val packageName = AppsUri.getPackageName(targetUri)
                     val installed = packageName?.let {
@@ -4239,18 +4235,6 @@ internal class FolderBrowserController(
                 }
             }
         }, "infinifolder-long-press-actions").start()
-    }
-
-    private fun launchMainEntryAction(uri: Uri, action: String) {
-        runCatching {
-            startActivity(Intent(this, MainActivity::class.java).apply {
-                this.action = action
-                data = uri
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            })
-        }.onFailure { error ->
-            onMain { Toast.makeText(this, error.message ?: "Could not open item actions", Toast.LENGTH_LONG).show() }
-        }
     }
 
     private fun launchEmbeddedAction(uri: Uri, action: String) {

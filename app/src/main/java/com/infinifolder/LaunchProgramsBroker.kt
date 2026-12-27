@@ -602,10 +602,10 @@ internal class LaunchProgramsBroker(private val app: Context) {
             is ProviderResult.Failure -> throw IOException(result.message, result.cause)
             is ProviderResult.Unsupported -> error("InfiniFolder cannot read this item")
         }
-        val intent = Intent(app, MainActivity::class.java)
+        val intent = Intent(app, EmbeddedActionActivity::class.java)
             .setAction(MainActivity.ACTION_OVERLAY_CHANGE_ICON)
             .setData(entry.uri)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         return Bundle().apply { putParcelable("launch", pendingLaunch(intent)) }
     }
 

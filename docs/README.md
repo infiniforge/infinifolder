@@ -9,7 +9,7 @@ format handling, and integration boundaries.
 
 - [Infinifolder architecture and storage ownership](architecture.md)
 - [Standalone build and test guide](android-builds.md)
-- [Companion applications and Android handoff](viewer-modules.md)
+- [Companion applications, VMU file defaults and Android handoff](viewer-modules.md)
 - [libinfiniselect storage boundary](libinfiniselect.md)
 - [InfiniLaunch Programs provider](launch-programs.md)
 - [Storage validation and device acceptance](storage-validation.md)
@@ -20,7 +20,7 @@ format handling, and integration boundaries.
 - [Navigation, browser view modes, menus, selection and disk usage](navigation-menus-disk-usage.md)
 - [Recursive file search](search.md)
 - [Breadcrumb disk space profile](breadcrumb-space-profile.md)
-- [Floating and embedded appearance and sort defaults](window-presentation.md)
+- [Floating and embedded dialogs, transfer progress, appearance and sort defaults](window-presentation.md)
 - [Floating browser controls and backdrop](floating-launcher-shortcuts.md)
 - [Runtime capability discovery](runtime-capabilities.md)
 - [Implemented file formats](file-formats.md)

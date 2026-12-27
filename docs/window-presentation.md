@@ -45,7 +45,13 @@ through 8 dp. A width or opacity of zero hides the border. `sortBy` accepts
 `true` or `false`. `viewMode` accepts `list`, `grid` (rectangular), or `staggered`.
 Omitting it uses the app/session display default. These directory overrides apply
 to full, floating and embedded browsers without replacing app-wide preferences.
-The separate **Folder configuration…** editor exposes sort and display defaults;
+The full-screen browser keeps its own display choice. Floating browsers keep a
+separate Folder-owned choice, and each embedded browser host has a choice keyed
+to its verified calling application. Changing a host's List/Grid/Staggered mode
+therefore persists for that application's embedded windows without changing
+Folder's full-screen layout or another application's embedded layout. An explicit
+preferred mode on an individual selection request still sets that window's
+initial mode. The separate **Folder configuration…** editor exposes sort and display defaults;
 only its **Save** button writes the metadata. The reverse order means Z–A for names and types, largest first
 for size, newest first for modified time, and most recently used first for last
 use. Directories remain grouped before files.
@@ -76,3 +82,35 @@ to existing Programs metadata only if it is absent, preserving explicit `folder`
 choices and the other attributes. Old stock generated category `.icon.png` files
 are removed only when their bytes exactly match the generated default; custom
 artwork is preserved.
+
+## Dialogs requested by hosted browsers
+
+Floating and embedded browsers use the transparent `EmbeddedActionActivity` for
+Properties, Change icon, Add to home, Program info and link-file/media actions.
+The launcher broker also routes Change icon through this host. It hosts the
+existing themed dialogs without displaying the full browser.
+Remove confirmation and its result stay in the originating browser surface.
+Search-result Move uses `DesktopTransferActivity` for destination, confirmation
+and progress dialogs; it does not navigate the full browser to the source folder.
+The cache-limit **Copy to folder…** fallback uses the same floating transfer host.
+Explicit Browse actions still open a full browser when requested. Android owns
+its program-information, uninstall and shortcut-confirmation screens.
+
+When opening requires a working copy from an archive or remote source, the shared
+external handoff reveals floating byte/percentage progress after 250 ms.
+Nested-archive extraction uses Folder's ordinary operation progress with byte
+totals, rate/ETA and cancellation, including nested synchronous cache staging.
+Unknown lengths show indeterminate progress. These are read-only preparations;
+copy/move destination and rollback policies are unchanged.
+
+Validation on 2026-12-23: three real DiskCache/Stream-copy regression cases passed
+in an isolated JVM harness with Android shims (known/unknown lengths and cache
+hits, cancellation cleanup and nested observer restoration, background-thread
+isolation). The libinfiniselect storage-boundary check passed. Gradle app
+configuration is blocked by uncached Shadow 9.4.3 in Scribe; standalone core
+Gradle tests are blocked by uncached test/runtime dependencies. No updated APK
+or Android interaction acceptance is established by these checks.
+
+The dependency-pin check still reports the pre-existing uncommitted Vault changes;
+this work leaves those changes intact. Core and UI changes are committed and
+pinned locally; those new library revisions have not been published.

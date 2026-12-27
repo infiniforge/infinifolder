@@ -38,3 +38,12 @@ remain positional when the provider supports them; sequential inputs remain
 streams. A reader may stage input for its own parser, but that is application
 policy. See [libinfiniselect](libinfiniselect.md) and
 [storage validation](storage-validation.md).
+
+## VMU files in InfiniPlay
+
+When InfiniPlay is installed and its exported PlayActivity is enabled, Folder
+associates `.vms` files (case-insensitive) with Play. Existing saved Open with
+choices take precedence. Without Play, normal file-opening behavior remains.
+The handoff uses ACTION_VIEW with a read-granted relay content URI, the original
+filename/MIME and authoritative resource URI, including remote and archive-backed
+files. Play owns VMU import, validation and emulation.

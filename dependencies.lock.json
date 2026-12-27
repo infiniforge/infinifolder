@@ -11,7 +11,7 @@
     },
     "libinfinicore": {
       "url": "https://github.com/infiniforge/libinfinicore.git",
-      "commit": "cc8b839250f51fea8c909a1e3c3367749c9ecacf"
+      "commit": "7d2be902363244a23482d7ba5409d9203de0fb22"
     },
     "libinfinimeta": {
       "url": "https://github.com/infiniforge/libinfinimeta.git",
@@ -39,7 +39,7 @@
     },
     "libinfiniui": {
       "url": "https://github.com/infiniforge/libinfiniui.git",
-      "commit": "507cd12362a40d4f0ed628e551143825b1aaa73f"
+      "commit": "143b89854b599fd4ecf0ad212d7057b897359712"
     },
     "libinfinivault": {
       "url": "https://github.com/infiniforge/libinfinivault.git",

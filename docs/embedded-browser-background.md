@@ -14,6 +14,16 @@ background work; navigating away suppresses that menu. Menus include the file
 name and remain within the hosted surface. File operations continue through
 Folder and libinfiniselect; Play does not implement a competing file browser.
 
+## Removal confirmations
+
+Remove in floating and embedded browsers shows its confirmation inside the
+originating browser surface, including ordinary selection views and launcher
+views. Removing a directory warns that all contents will be deleted recursively
+and that deletion cannot be undone. Cancel or tapping outside the confirmation
+leaves the item untouched. Confirmed removal uses Folder's existing batch-delete
+operation and refreshes that browser; failures are reported in place without
+opening the full Folder activity.
+
 ## Background operation permission
 
 On the first visible, ordinary Folder activity, Folder explains background file

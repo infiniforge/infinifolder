@@ -619,14 +619,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
     }
 
     private var embeddedActionOverlay = false
+    private var closeAfterIconChange = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        embeddedActionOverlay = this is EmbeddedActionActivity &&
-            intent?.action in setOf(
-                ACTION_OVERLAY_SHOW_PROPERTIES,
-                ACTION_OVERLAY_OPEN_LINK_IN_SCRIBE,
-                ACTION_OVERLAY_QUEUE_AUDIO,
-            )
+        embeddedActionOverlay = this is EmbeddedActionActivity
+        closeAfterIconChange = savedInstanceState?.getBoolean("close_after_icon_change", false) == true
         com.infinifolder.viewer.DebugTools.activityStarting(this)
         val started = SystemClock.uptimeMillis()
         com.infinifolder.storage.DiagnosticLog.record("startup.browser.creating")
@@ -710,8 +707,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
             return
         }
         if (desktopTransferOnly) {
-            val request = DesktopTransferRequests.take(intent.getStringExtra(DesktopTransferRequests.TOKEN))
-            if (intent.action != DesktopTransferRequests.ACTION || request == null) {
+            val request = readDesktopTransferRequest(intent)
+            if (request == null) {
                 finish()
                 return
             }
@@ -784,7 +781,30 @@ open class MainActivity : Activity(), DebugDumpObserver {
             overridePendingTransition(0, 0)
             return
         }
+        if (desktopTransferOnly) {
+            setIntent(intent)
+            val request = readDesktopTransferRequest(intent)
+            if (request == null) finish()
+            else {
+                desktopTransferRequest = request
+                startDesktopTransfer(request)
+            }
+            return
+        }
         dispatchLaunchRequest(intent, intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0)
+    }
+
+    private fun readDesktopTransferRequest(request: Intent): DesktopTransferRequests.Request? {
+        val source = request.getStringExtra(com.infinifolder.viewer.CacheFailureUi.COPY_SOURCE_EXTRA)
+        if (source != null) {
+            request.removeExtra(com.infinifolder.viewer.CacheFailureUi.COPY_SOURCE_EXTRA)
+            val uri = runCatching { Uri.parse(source) }.getOrNull() ?: return null
+            val workspace = lastChosenDestination() ?: localProvider.rootUri.takeIf { localProvider.hasAccess() }
+                ?: ContainerLinksProvider.ROOT
+            return DesktopTransferRequests.Request(uri, workspace, null, false, null)
+        }
+        return if (request.action == DesktopTransferRequests.ACTION)
+            DesktopTransferRequests.take(request.getStringExtra(DesktopTransferRequests.TOKEN)) else null
     }
 
     private fun handleOverlayEntryAction(request: Intent) {
@@ -793,8 +813,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
             val packageName = AppsUri.getPackageName(uri)?.takeIf { AppsUri.isAppUri(uri) }
             if (packageName == null) {
                 Toast.makeText(this, "This program link is invalid", Toast.LENGTH_LONG).show()
+                if (embeddedActionOverlay) finish()
             } else if (isProgramInstalled(packageName)) {
                 showSystemProgramInfo(packageName)
+                if (embeddedActionOverlay) finish()
             } else {
                 offerProgramInstall(packageName)
             }
@@ -809,6 +831,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     return@runOnUiThread
                 }
                 uninstallApp(packageName)
+                if (embeddedActionOverlay) finish()
             }
             return
         }
@@ -829,7 +852,11 @@ open class MainActivity : Activity(), DebugDumpObserver {
                         openEntryAsTextInInfiniScribe(entry)
                         if (embeddedActionOverlay) finish()
                     }
-                    ACTION_OVERLAY_CHANGE_ICON -> changeIconForEntry(entry)
+                    ACTION_OVERLAY_CHANGE_ICON -> {
+                        closeAfterIconChange = embeddedActionOverlay
+                        changeIconForEntry(entry)
+                        if (embeddedActionOverlay && pendingIconTargetType == null) finish()
+                    }
                     ACTION_OVERLAY_REMOVE_ENTRY -> confirmDelete(entry)
                     ACTION_OVERLAY_ADD_TO_HOME -> pinEntryToHome(entry)
                     ACTION_OVERLAY_QUEUE_AUDIO -> {
@@ -1919,6 +1946,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         root.addView(browserArea, LinearLayout.LayoutParams(-1, 0, 1f))
         root.addView(unhideOperationBar, LinearLayout.LayoutParams(-1, -2))
         if (desktopTransferOnly) root.visibility = View.INVISIBLE
+        if (embeddedActionOverlay) root.visibility = View.GONE
         setContentView(root)
         root.requestApplyInsets()
         root.setOnDragListener { host, event ->
@@ -2200,15 +2228,18 @@ open class MainActivity : Activity(), DebugDumpObserver {
         entryIsInsideArchive: Boolean,
         finishActionOverlayAfterHandoff: Boolean = false,
     ) {
+        if (entryIsInsideArchive && !entry.metadata.isDirectory) {
+            prepareArchiveForOpen(entry, entry.metadata.name) { directory ->
+                launchMediaDirectoryInInfiniMedia(directory, "Media from ${entry.metadata.name}")
+                if (finishActionOverlayAfterHandoff && !isFinishing) finish()
+            }
+            return
+        }
         val loadingToken = beginEntryActionLoading("Opening ${entry.metadata.name} in InfiniMedia…") ?: return
         io.execute {
             val directory = runCatching {
                 when {
                     entry.metadata.isDirectory -> entry.uri
-                    entryIsInsideArchive -> {
-                        val cached = archiveProvider.extractToCache(entry.uri, entry.metadata.name)
-                        ArchiveUri.toArchiveUri(Uri.fromFile(cached))
-                    }
                     else -> ArchiveUri.toArchiveUri(entry.uri)
                 }
             }.getOrElse { error ->
@@ -4611,6 +4642,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     }
                 }
             }
+            if (closeAfterIconChange && (resultCode != RESULT_OK ||
+                    (data?.data == null && (data?.clipData?.itemCount ?: 0) == 0))) finish()
         }
         if (requestCode == pickThemeArchiveRequest && resultCode == RESULT_OK) {
             val pickedUri = data?.data ?: data?.clipData?.getItemAt(0)?.uri
@@ -5761,25 +5794,49 @@ open class MainActivity : Activity(), DebugDumpObserver {
         mimePreview = { mimeKey, fallback -> mimeIconPreview(mimeKey, fallback, asGrid, box) },
         imagePreview = { imagePreview(entry.copy(metadata = meta), asGrid, box) })
 
+    /** Cache materialization is file work: reuse transfer progress, rate, ETA and cancellation. */
+    private fun prepareArchiveForOpen(
+        entry: ResourceEntry,
+        virtualPath: String? = null,
+        ready: (Uri) -> Unit,
+    ) {
+        val navigation = browserNavigationGeneration
+        val id = operations.submit("Prepare ${entry.metadata.name}", entry.metadata.sizeBytes, 1,
+            displayName = entry.metadata.name) { update, cancelled ->
+            try {
+                val startedAt = SystemClock.uptimeMillis()
+                val cached = com.infinifolder.archive.RecoveryCancellation.withCancellation(cancelled) {
+                    com.infinifolder.storage.DiskCache.withStagingProgress({ name, bytes, total ->
+                        update(OperationUpdate(bytes = bytes, totalBytes = total, totalItems = 1,
+                            currentItem = name, currentItemBytes = bytes, currentItemTotalBytes = total,
+                            bytesPerSecond = bytes * 1000L / (SystemClock.uptimeMillis() - startedAt).coerceAtLeast(1L),
+                            message = "Preparing file to open…", indeterminate = total == null))
+                    }) { archiveProvider.extractToCache(entry.uri, virtualPath) }
+                }
+                if (cancelled()) return@submit
+                update(OperationUpdate(bytes = cached.length(), totalBytes = cached.length(),
+                    itemsProcessed = 1, totalItems = 1, currentItem = entry.metadata.name,
+                    currentItemBytes = cached.length(), currentItemTotalBytes = cached.length()))
+                runOnUiThread {
+                    if (!isFinishing && !isDestroyed && !cancelled() && navigation == browserNavigationGeneration)
+                        ready(ArchiveUri.toArchiveUri(Uri.fromFile(cached)))
+                }
+            } catch (error: Exception) {
+                if (!cancelled()) runOnUiThread {
+                    if (!isFinishing && !isDestroyed)
+                        com.infinifolder.viewer.CacheFailureUi.offerCopy(this, error, entry.uri)
+                }
+                throw error
+            }
+        }
+        enqueueOperationWindow(id)
+    }
+
     private fun browseNestedArchive(entry: ResourceEntry) {
-        val loadingToken = beginEntryActionLoading("Opening ${entry.metadata.name}…") ?: return
         val nestedVirtualPath = if (historyNames.isNotEmpty())
             (historyNames + entry.metadata.name).joinToString("/") else null
-        io.execute {
-            val result = try {
-                val cached = archiveProvider.extractToCache(entry.uri, nestedVirtualPath)
-                ArchiveUri.toArchiveUri(Uri.fromFile(cached))
-            } catch (error: Exception) {
-                error
-            }
-            runOnUiThread {
-                finishEntryActionLoading(loadingToken)
-                when (result) {
-                    is Uri -> navigate(result, displayName = entry.metadata.name)
-                    is Exception -> if (!com.infinifolder.viewer.CacheFailureUi.offerCopy(this, result, entry.uri))
-                        Toast.makeText(this, "Could not open archive: ${result.message}", Toast.LENGTH_SHORT).show()
-                }
-            }
+        prepareArchiveForOpen(entry, nestedVirtualPath) { location ->
+            navigate(location, displayName = entry.metadata.name)
         }
     }
 
@@ -6625,6 +6682,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                         Toast.makeText(this, error.message ?: "No store can open this app listing", Toast.LENGTH_LONG).show()
                     }
             }
+            .setOnDismissListener { if (embeddedActionOverlay) finish() }
             .show()
     }
 
@@ -6938,6 +6996,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     launchMediaEntriesInInfiniMedia(listOf(entry), entry.metadata.name)
                     return
                 }
+                CompanionViewerDefaults.installedPlayComponent(this) -> {
+                    launchEntryInReadOnlyCompanion(entry, effectiveMime, preferredOpen, "InfiniPlay")
+                    return
+                }
                 CompanionViewerDefaults.installedMeshComponent(this) -> {
                     launchEntryInInfiniMesh(entry, effectiveMime)
                     return
@@ -7036,6 +7098,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 return
             }
             startViewerActivity(Intent(this, com.infinifolder.viewer.ExternalEditActivity::class.java).setData(entry.uri)
+                .putExtra("displayName", entry.metadata.name)
                 .putExtra(com.infinifolder.viewer.ExternalAppChooser.FORCE_CHOOSER, forceExternalChooser))
         } else launchExternalViewIntent(entry.uri, externalMime, entry.metadata.name, forceExternalChooser)
     }
@@ -8809,6 +8872,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
         val manager = getSystemService(android.content.pm.ShortcutManager::class.java)
         if (manager?.isRequestPinShortcutSupported != true) {
             Toast.makeText(this, "This launcher does not support pinned shortcuts", Toast.LENGTH_LONG).show()
+            if (embeddedActionOverlay) finish()
             return
         }
         Toast.makeText(this, "Preparing home-screen shortcut…", Toast.LENGTH_SHORT).show()
@@ -8818,10 +8882,14 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 runOnUiThread {
                     if (isFinishing || isDestroyed) return@runOnUiThread
                     val accepted = manager.requestPinShortcut(shortcut, null)
+                    if (embeddedActionOverlay) finish()
                     Toast.makeText(this, if (accepted) "Shortcut request sent to launcher" else "Could not add shortcut", Toast.LENGTH_SHORT).show()
                 }
             } catch (error: Exception) {
-                runOnUiThread { Toast.makeText(this, error.message ?: "Cannot create shortcut", Toast.LENGTH_LONG).show() }
+                runOnUiThread {
+                    Toast.makeText(this, error.message ?: "Cannot create shortcut", Toast.LENGTH_LONG).show()
+                    if (embeddedActionOverlay) finish()
+                }
             }
         }
     }
@@ -12717,7 +12785,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
                                     visibility = View.VISIBLE
                                     setOnClickListener {
                                         dlg.dismiss()
-                                        navigate(ArchiveUri.toArchiveUri(currentEntry.uri), displayName = currentEntry.metadata.name)
+                                        val location = ArchiveUri.toArchiveUri(currentEntry.uri)
+                                        if (embeddedActionOverlay) startActivity(directoryIntent(this@MainActivity, location))
+                                        else navigate(location, displayName = currentEntry.metadata.name)
                                     }
                                 }
                             }
@@ -13180,7 +13250,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
         val canMountInitially = isArchive && !isPackagedFormat && !inArchive
         if (canMountInitially) {
             builder.setNeutralButton("Mount / Browse") { _, _ ->
-                navigate(ArchiveUri.toArchiveUri(currentEntry.uri), displayName = currentEntry.metadata.name)
+                val location = ArchiveUri.toArchiveUri(currentEntry.uri)
+                if (embeddedActionOverlay) startActivity(directoryIntent(this@MainActivity, location))
+                else navigate(location, displayName = currentEntry.metadata.name)
             }
         } else if (isFile && !isPackagedFormat && !inArchive) {
             builder.setNeutralButton("Mount / Browse", null)
@@ -13761,8 +13833,13 @@ open class MainActivity : Activity(), DebugDumpObserver {
             Toast.makeText(this, "InfiniMesh is not installed", Toast.LENGTH_SHORT).show()
             return
         }
+        val mime = ModelFormats.mimeType(entry.metadata.name, mimeType) ?: mimeType
+        launchEntryInReadOnlyCompanion(entry, mime, component, "InfiniMesh")
+    }
+
+    private fun launchEntryInReadOnlyCompanion(entry: ResourceEntry, mime: String,
+        component: android.content.ComponentName, appName: String) {
         try {
-            val mime = ModelFormats.mimeType(entry.metadata.name, mimeType) ?: mimeType
             val relay = FileSelectionRelayProvider.register(this, entry.uri, entry.metadata.name, mime, entry.metadata.sizeBytes)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(relay, mime)
@@ -13776,7 +13853,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             grantUriPermission(component.packageName, relay, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             startViewerActivity(intent)
         } catch (error: Exception) {
-            Toast.makeText(this, "Could not open InfiniMesh: ${error.message}", Toast.LENGTH_LONG).show()
+            Toast.makeText(this, "Could not open $appName: ${error.message}", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -14238,6 +14315,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 this, "infinifolder", "Choose icon", "image/*"), pickCustomIconRequest)
         } catch (error: Exception) {
             Toast.makeText(this, "Cannot open icon selection: ${error.message}", Toast.LENGTH_SHORT).show()
+            if (closeAfterIconChange) finish()
         }
     }
 
@@ -14432,6 +14510,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 runOnUiThread {
                     Toast.makeText(this, "Failed to set folder icon: ${e.message}", Toast.LENGTH_LONG).show()
                 }
+            } finally {
+                runOnUiThread { if (closeAfterIconChange && !isDestroyed) finish() }
             }
         }
     }
@@ -14447,7 +14527,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     ?: throw java.io.IOException("Could not encode selected image")
                 saveShortcutEmbeddedIcon(shortcutUri, base64)
             } catch (error: Exception) {
-                runOnUiThread { Toast.makeText(this, "Failed to set link icon: ${error.message}", Toast.LENGTH_LONG).show() }
+                runOnUiThread {
+                    Toast.makeText(this, "Failed to set link icon: ${error.message}", Toast.LENGTH_LONG).show()
+                    if (closeAfterIconChange) finish()
+                }
             }
         }
     }
@@ -14497,6 +14580,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 }
             } catch (error: Exception) {
                 runOnUiThread { Toast.makeText(this, "Failed to update link icon: ${error.message}", Toast.LENGTH_LONG).show() }
+            } finally {
+                runOnUiThread { if (closeAfterIconChange && !isDestroyed) finish() }
             }
         }
     }
@@ -14558,6 +14643,8 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 runOnUiThread {
                     Toast.makeText(this, "Failed to set file type icon: ${e.message}", Toast.LENGTH_LONG).show()
                 }
+            } finally {
+                runOnUiThread { if (closeAfterIconChange && !isDestroyed) finish() }
             }
         }
     }
@@ -16214,6 +16301,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
     override fun onSaveInstanceState(outState: Bundle) {
         super.onSaveInstanceState(outState)
         if (forwardingHomeShortcut) return
+        outState.putBoolean("close_after_icon_change", closeAfterIconChange)
         outState.putBoolean("operation_window_hidden", isOperationWindowHidden)
         outState.putBoolean("close_after_external_viewer_return", closeAfterExternalViewerReturn)
         outState.putString("logical_location_prefix", logicalLocationPrefix)
@@ -16349,7 +16437,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
-        if (desktopTransferOnly) {
+        if (desktopTransferOnly || externalLaunchRequestActive || isExternalResourceRequest(intent)) {
             finish()
             return
         }

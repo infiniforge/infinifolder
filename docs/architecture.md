@@ -120,7 +120,10 @@ artwork and selection actions. Presentation classes remain app-owned; the partia
 extraction into InfiniSelect was undone.
 
 Folder, floating, and embedded presentations share the List, Grid, and Staggered
-Icons view choice. The staggered surface uses the existing sorted entries and
+Icons view choice. Full-screen Folder keeps its own display setting; floating
+Folder has a separate setting; embedded display settings are keyed by the verified
+calling application so one host's layout changes do not alter another host or the
+full-screen app. The staggered surface uses the existing sorted entries and
 file cards. It offsets alternating rows by half a cell, reduces the shifted row's
 capacity by one, and remeasures its columns when its host width changes. Folder's
 large-directory virtualized surface uses the same row geometry so visible item

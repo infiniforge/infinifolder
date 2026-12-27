@@ -19,14 +19,15 @@ import io.github.gretchycat.infinistream.ViewerTarget
 import io.github.gretchycat.infiniscribe.ScribeTextFormats
 import io.github.gretchycat.infinemesh.ModelFormats
 
-/** Local routing defaults for the separately installed media, document and model apps. */
+/** Local routing defaults for the separately installed media, document, model and emulator apps. */
 internal object CompanionViewerDefaults {
     private data class Target(val packageName: String, val activityName: String)
-    private data class InitializationSnapshot(val media: ComponentName?, val scribe: ComponentName?, val mesh: ComponentName?, val capabilities: Long)
+    private data class InitializationSnapshot(val media: ComponentName?, val scribe: ComponentName?, val mesh: ComponentName?, val play: ComponentName?, val capabilities: Long)
 
     private val media = Target("com.infinimedia", "com.infinimedia.InfiniMediaActivity")
     private val scribe = Target("com.infiniscribe", "com.infiniscribe.InfiniScribeActivity")
     private val mesh = Target("com.infinimesh", "com.infinimesh.MeshActivity")
+    private val play = Target("com.infiniplay", "com.infiniplay.PlayActivity")
     private val removedMediaViewers = setOf(
         "com.infinifolder.viewer.AudioPlayerActivity",
         "com.infinifolder.viewer.VideoPlayerActivity",
@@ -54,13 +55,14 @@ internal object CompanionViewerDefaults {
         val defaults = ExternalAppDefaults(app)
         val mediaComponent = installedComponent(app, media)
         val scribeComponent = installedComponent(app, scribe)
-        val snapshot = InitializationSnapshot(mediaComponent, scribeComponent, installedComponent(app, mesh),
+        val snapshot = InitializationSnapshot(mediaComponent, scribeComponent, installedComponent(app, mesh), installedComponent(app, play),
             io.github.gretchycat.infinistream.RuntimeCapabilities.installed().revision)
         if (initializedSnapshot == snapshot) return
         val components = mapOfNotNull(
             media to mediaComponent,
             scribe to scribeComponent,
             mesh to snapshot.mesh,
+            play to snapshot.play,
         )
         if (components.isEmpty()) {
             initializedSnapshot = snapshot
@@ -69,7 +71,7 @@ internal object CompanionViewerDefaults {
 
         migrateRemovedInternalDefaults(app, defaults, components)
 
-        MimeRegistry.associations().toSortedMap().forEach { (extension, mime) ->
+        (MimeRegistry.associations() + ("vms" to "application/octet-stream")).toSortedMap().forEach { (extension, mime) ->
             val name = "document.$extension"
             val target = targetFor(name, mime) ?: return@forEach
             val component = components[target] ?: return@forEach
@@ -146,6 +148,9 @@ internal object CompanionViewerDefaults {
     fun installedMeshComponent(context: Context): ComponentName? =
         installedComponent(context.applicationContext, mesh)
 
+    fun installedPlayComponent(context: Context): ComponentName? =
+        installedComponent(context.applicationContext, play)
+
     internal fun defaultPackageFor(name: String, mime: String): String? = targetFor(name, mime)?.packageName
 
     internal fun prefersFolderImage(name: String, mime: String): Boolean {
@@ -172,7 +177,8 @@ internal object CompanionViewerDefaults {
 
     /** Ecosystem companions are launched explicitly after checking their exported entry point. */
     internal fun mayAssociateWithoutIntentFilter(packageName: String): Boolean =
-        packageName == media.packageName || packageName == scribe.packageName || packageName == mesh.packageName
+        packageName == media.packageName || packageName == scribe.packageName || packageName == mesh.packageName ||
+            packageName == play.packageName
 
     /** A suffix is a candidate; keep specific identities such as .ngc ROMs authoritative. */
     internal fun isMeshType(name: String, mime: String): Boolean =
@@ -181,6 +187,7 @@ internal object CompanionViewerDefaults {
                 (MimeRegistry.isUnspecified(mime) || MimeRegistry.normalize(mime) == "text/plain"))
 
     private fun targetFor(name: String, mime: String): Target? {
+        if (name.endsWith(".vms", ignoreCase = true)) return play
         if (isMeshType(name, mime)) return mesh
         val targets = matchingHandlers(name, mime).mapNotNull { it.viewerTarget() }.toSet()
         val type = MediaTypeDetector.detect(name, mime)

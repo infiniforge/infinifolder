@@ -7,6 +7,17 @@ import com.infinifolder.mime.MimeRegistry
 import com.infinifolder.preview.AudioIconFormats
 
 class CompanionViewerDefaultsTest {
+    @Test fun vmsFilesTargetPlayRegardlessOfProviderMime() {
+        for (name in listOf("colony.vms", "COLONY.VMS")) {
+            for (mime in listOf("application/octet-stream", "text/plain", "application/x-dreamcast-vms")) {
+                assertEquals("com.infiniplay", CompanionViewerDefaults.defaultPackageFor(name, mime))
+            }
+        }
+        assertNotEquals("com.infiniplay", CompanionViewerDefaults.defaultPackageFor("notes.txt", "text/plain"))
+        assertNotEquals("com.infiniplay", CompanionViewerDefaults.defaultPackageFor("colony.vms.zip", "application/zip"))
+        assertTrue(CompanionViewerDefaults.mayAssociateWithoutIntentFilter("com.infiniplay"))
+    }
+
     @Test fun modelsUseMeshEvenWhenProvidersReportTextOrGenericMime() {
         for (extension in io.github.gretchycat.infinemesh.ModelFormats.GCODE_EXTENSIONS + "stl") {
             for (mime in listOf("text/plain", "application/octet-stream")) {

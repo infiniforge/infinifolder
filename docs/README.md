@@ -90,6 +90,7 @@ Dated validation and migration reports retain the scope of their recorded revisi
 - [Magnet networking diagnosis and changes](magnet-networking.md).
 - [Transfer metadata and filesystem integrity](metadata-integrity.md).
 - [Connection badges on remote icons](network-icon-badges.md).
+- [Application notification badges and launcher opt-in](launch-programs.md#application-notification-badges).
 - [NTFS image support](ntfs-support.md).
 - [Operations, progress and diagnostics](operation-feedback.md).
 - [Unfinished downloads link directory](partial-download-discovery.md).

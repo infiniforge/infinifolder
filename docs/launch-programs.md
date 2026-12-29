@@ -9,6 +9,7 @@ The client calls it off the main thread.
 
 | Operation | Request fields in addition to `version=2` and `operation` | Success result |
 | --- | --- | --- |
+| `notification-badges` | Optional `enabled` boolean. Omit it to query. | `enabled` and `permissionGranted` booleans. Enabling from InfiniLaunch opts in both InfiniLaunch and ordinary InfiniFolder browser surfaces; disabling does the same. The default is false. Android notification access is granted separately by the user. |
 | `directory` | Optional `category`, a path relative to Programs. | Authoritative `uri` string and resolved `category` if the requested directory exists. Otherwise returns the Programs root. |
 | `dock` | None. | Authoritative URI, current `.folder.xml`, height, DP slot width, calculated visible-slot count, background opacity/color, and border opacity/width/color. Visible children are kept in numbered filename order (`01.iflink`, `02.iflink`, etc.); `.iflink` display names and icons continue to come from link metadata. |
 | `save-dock-settings` | Previous `expected` `.folder.xml`, `heightDp` (56–200), `slotWidthDp` (32–192), `backgroundAlpha` (0–100 percent), optional supported `backgroundColor`, and border alpha, width (0–8 dp), and color. | Updates `.folder.xml` atomically if the previous file still matches and returns the saved dock presentation. Visible-slot capacity is derived from the DP slot width and available screen width. Unknown attributes are preserved. |
@@ -16,7 +17,8 @@ The client calls it off the main thread.
 | `move-dock-entry` | Direct item `uri` and `direction` (`-1` earlier, `1` later). | Reorders the item by renaming numbered children and returns `changed`; attempts beyond either end leave the order unchanged. |
 | `workspace-preview` | `directory` currently displayed by the caller’s Folder widget. | Optional bitmap of the live embedded view. |
 | `desktop` | None. | Active workspace name, authoritative `directoryUri`, layout, workspace names, and direct file launchers. Each app link entry also reports `missingProgram` from Folder’s installed-package inventory. |
-| `desktop-entry-appearance` | Workspace `name`, direct-child `entry`, requested `iconSize` in pixels, and optional `searchHigherAuthority` boolean. | The same resolved label, icon bitmap (bounded to 192 pixels per side for Binder transport), fallback glyph, MIME type, and directory flag used by InfiniFolder file cards. When requested, Folder rechecks icon sources while retaining authority metadata and preventing weaker replacements. |
+| `desktop-notification-counts` | Workspace `name`. | Parallel `entries` string list of direct child names and `counts` integer array with current notification counts. |
+| `desktop-entry-appearance` | Workspace `name`, direct-child `entry`, requested `iconSize` in pixels, and optional `searchHigherAuthority` boolean. | The same resolved label, icon bitmap (bounded to 192 pixels per side for Binder transport), fallback glyph, MIME type, directory flag and `notificationCount` integer used by InfiniFolder file cards. When requested, Folder rechecks icon sources while retaining authority metadata and preventing weaker replacements. |
 | `change-icon` | Either a direct managed item `uri`, or a workspace `name` and direct-child `entry`. | Returns a one-shot Folder activity launch for the matching custom icon picker. The launcher uses this for Dock and workspace long-press menus. |
 | `select-desktop`, `create-desktop` | Workspace `name`. | Selects or creates a workspace and returns the desktop listing. |
 | `save-desktop` | Workspace `name`, previous `expected` settings, and replacement `layout` JSON. | Saves `.desktop.json` atomically when the previous file matches. Widget and launcher bounds are corrected to fit the grid before saving; placements may overlap. Optional `layerOrder` and top-level `folderUri` are preserved as InfiniLaunch-owned values. The normalized layout is returned to Home. |
@@ -64,6 +66,9 @@ version is `1`. Transaction `FIRST_CALL_TRANSACTION` relays a drag event
 `FIRST_CALL_TRANSACTION + 1` asks Home to refresh its workspace and embedded
 browsers. `FIRST_CALL_TRANSACTION + 2` asks Home to add the supplied item URI
 to the active desktop; Home creates the link and refreshes its visible workspace.
+`FIRST_CALL_TRANSACTION + 3` tells Home to refresh the desktop notification
+badges through `desktop-notification-counts`. The embedded Folder views
+update their own badges directly.
 `register-drag-host` uses the `callback` Binder field. Transfer requests use the
 optional `home-callback` Binder field for completion refresh.
 
@@ -298,3 +303,30 @@ Dock entries omit shortcut/link badges. The Pinboard strip and Pinboard
 listing do the same; ordinary file listings retain link badges. Other badges
 (connection, permissions, hidden/deleted state and app counts) keep their
 existing behavior. This changes presentation only, not link files or opening.
+
+## Application notification badges
+
+Folder exposes the same active notification counts in its full, floating and
+embedded browser cards. The regular Folder feature is off by default and can be enabled or disabled in
+**Settings → Application notification badges**. InfiniLaunch enables the shared
+Folder and launcher badge features through the verified Programs operation, so
+counts appear in ordinary Folder directories as well as its embedded launcher
+surfaces. Both features require the user to grant InfiniFolder
+notification access in Android Settings. Access can be removed at any time.
+
+Each application `.iflink` in shared local storage shows its active Android
+notification count. When an app attaches a message or inbox total to a
+notification, Folder uses that total; otherwise it counts one per eligible
+notification. A group summary is counted only when it has no badge-eligible
+child notifications. Apps that do not publish an unread total through Android
+notifications cannot expose their private in-app unread count here.
+The count disappears when no notifications remain. Local directory badges
+add the counts of distinct applications represented by `.iflink` files in
+that directory and its real subdirectories. Directory links and symbolic links
+are not traversed, so duplicates and loops cannot inflate the total. Remote
+and SAF directory scans are outside this implementation. A directory whose
+scan is incomplete does not display a partial total. Scans run on background
+workers, have entry and depth limits, and are cancelled when cards leave the
+browser. No notification text or contents are read by the presentation or
+stored. Notification events update the live card overlays and request Home
+badge-only refresh through the verified Home callback for desktop presentation.

@@ -26,6 +26,7 @@ internal object LauncherFileDrags {
     private const val CALLBACK_DRAG = IBinder.FIRST_CALL_TRANSACTION
     private const val CALLBACK_REFRESH = IBinder.FIRST_CALL_TRANSACTION + 1
     private const val CALLBACK_ADD_TO_HOME = IBinder.FIRST_CALL_TRANSACTION + 2
+    private const val CALLBACK_NOTIFICATION_BADGES = IBinder.FIRST_CALL_TRANSACTION + 3
 
     private class Host(val lifetime: IBinder, val callback: IBinder) {
         val death = IBinder.DeathRecipient { detach(lifetime) }
@@ -85,6 +86,10 @@ internal object LauncherFileDrags {
 
     fun notifyHomeChanged() {
         host?.callback?.let { transact(it, CALLBACK_REFRESH) {} }
+    }
+
+    fun notifyNotificationBadgesChanged() {
+        host?.callback?.let { transact(it, CALLBACK_NOTIFICATION_BADGES) {} }
     }
 
     fun addToHome(uri: Uri): Boolean {

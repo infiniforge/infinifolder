@@ -45,7 +45,16 @@ internal object ContainerNavigation {
         archiveCandidate: Boolean = false,
     ): Boolean =
         try {
-            val magic = detect()
+            // A recognized container name is only a hint, never proof. Still let
+            // the real reader make the final decision when a bounded content probe
+            // cannot read a nested/provider-backed entry.
+            val magic = try {
+                detect()
+            } catch (cancelled: java.io.InterruptedIOException) {
+                throw cancelled
+            } catch (_: Exception) {
+                null
+            }
             // Some raw filesystems have no distinctive prefix. Only their real parser
             // may confirm them; an extension or provider MIME is never confirmation.
             if (

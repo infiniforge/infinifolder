@@ -2277,7 +2277,8 @@ internal class FolderBrowserController(
             val card = FileEntryCard(this, entry, cardIconMode, cardIconDp,
                 ThemeManager.activeTheme.isDark, applicationCount = appCount,
                 missingProgramInitially = missingProgram,
-                showLinkBadge = com.infinifolder.LinkBadgePresentation.show(runtime.local, current))
+                showLinkBadge = com.infinifolder.LinkBadgePresentation.show(runtime.local, current),
+                notificationBadgeOwnerPackage = viewModeOwnerPackage)
             val pixelSize = ((if (cardIconMode) cardIconDp else 44) * density).roundToInt()
             val cachedFirstFrame = iconResolver.peekCached(entry, pixelSize)
             val initialIcon = FileIconView.createDefault(this, entry, entry.metadata, cardIconMode, cardIconDp).apply {
@@ -3068,10 +3069,23 @@ internal class FolderBrowserController(
 
         val generation = loadGeneration
         Thread {
-                val verified = com.infinifolder.ContainerNavigation.verify(runtime, entry)
+                val destination = try {
+                    if (ArchiveUri.isArchiveUri(entry.uri)) {
+                        // Nested entries can be stream-only. Cache them before asking
+                        // their reader to inspect the container so it can seek locally.
+                        val cached = runtime.archives.extractToCache(entry.uri)
+                        val mounted = ArchiveUri.toArchiveUri(Uri.fromFile(cached))
+                        runtime.archives.getArchiveTree(ArchiveUri.getSourceUri(mounted))
+                        mounted
+                    } else if (com.infinifolder.ContainerNavigation.verify(runtime, entry)) {
+                        ArchiveUri.toArchiveUri(entry.uri)
+                    } else null
+                } catch (_: Exception) {
+                    null
+                }
                 onMain {
                     if (windowView == null || generation != loadGeneration) return@onMain
-                    if (verified) show(ArchiveUri.toArchiveUri(entry.uri), displayName)
+                    if (destination != null) show(destination, displayName)
                     else onUnavailable()
                 }
             }

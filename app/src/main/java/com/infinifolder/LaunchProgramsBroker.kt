@@ -102,6 +102,19 @@ internal class LaunchProgramsBroker(private val app: Context) {
         require(args.getInt("version") == PROTOCOL_VERSION) { "Unsupported Programs protocol" }
         return try {
             val result = when (args.getString("operation")) {
+                "notification-badges" -> {
+                    if (args.containsKey("enabled")) {
+                        val enabled = args.getBoolean("enabled")
+                        // InfiniLaunch opting in also enables the ordinary Folder
+                        // browser, so the same app links show counts in both places.
+                        AppNotificationBadges.setEnabled(app, false, enabled)
+                        AppNotificationBadges.setEnabled(app, true, enabled)
+                    }
+                    Bundle().apply {
+                        putBoolean("enabled", AppNotificationBadges.enabled(app, true))
+                        putBoolean("permissionGranted", AppNotificationBadges.hasAccess(app))
+                    }
+                }
                 "directory" -> directory(args.getString("category"))
                 "dock" -> synchronized(dockLock) { dock() }
                 "save-dock-settings" -> synchronized(dockLock) { saveDockSettings(args) }
@@ -110,6 +123,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
                 "workspace" -> synchronized(workspaceLock) { workspace() }
                 "desktop" -> synchronized(workspaceLock) { desktop(create = null, select = null) }
                 "desktop-entry-appearance" -> synchronized(workspaceLock) { desktopEntryAppearance(args) }
+                "desktop-notification-counts" -> desktopNotificationCounts(args)
                 "select-desktop" -> synchronized(workspaceLock) {
                     desktop(create = null, select = requireNotNull(args.getString("name")))
                 }
@@ -933,6 +947,21 @@ internal class LaunchProgramsBroker(private val app: Context) {
         }
     }
 
+    /** Refreshes badges on existing desktop tiles without resolving their artwork or layout. */
+    private fun desktopNotificationCounts(args: Bundle): Bundle {
+        val directory = desktopDirectory(requireNotNull(args.getString("name")))
+        val entries = Files.newDirectoryStream(directory).use { children ->
+            children.asSequence().filter(::isDesktopEntry).take(MAX_DESKTOP_ENTRIES).toList()
+        }
+        val counts = AppNotificationBadges.counts(app, true, entries.map { path ->
+            local.uriFor(path.toFile()) to Files.isDirectory(path, NOFOLLOW_LINKS)
+        })
+        return Bundle().apply {
+            putStringArrayList("entries", ArrayList(entries.map { it.fileName.toString() }))
+            putIntArray("counts", counts)
+        }
+    }
+
     /** Uses the same resource resolver that InfiniFolder's file cards use. */
     private fun desktopEntryAppearance(args: Bundle): Bundle {
         val directory = desktopDirectory(requireNotNull(args.getString("name")))
@@ -971,6 +1000,7 @@ internal class LaunchProgramsBroker(private val app: Context) {
             putString("fallback", appearance.fallback)
             putString("mime", appearance.mimeType.ifBlank { entry.metadata.mimeType })
             putBoolean("folder", appearance.directory)
+            putInt("notificationCount", AppNotificationBadges.count(app, true, entry.uri, entry.metadata.isDirectory))
             icon?.let { putParcelable("icon", it) }
         }
     }

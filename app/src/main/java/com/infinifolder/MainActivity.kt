@@ -7169,22 +7169,31 @@ open class MainActivity : Activity(), DebugDumpObserver {
             }
             return
         }
-        if (!externalOnly && !hasExternalDefault && !hasStaleOpenChoice && extensionValidationFailed) {
-            openHexEditor(entry.copy(metadata = entry.metadata.copy(mimeType = "application/octet-stream")))
-            return
-        }
         val isPkg = !AppsUri.isAppUri(entry.uri) && !extensionIdentityMismatch && ArchiveFormats.isPackagedFormat(entry.metadata.name, effectiveMime)
         val isPlaylist = !extensionIdentityMismatch && !AppsUri.isAppUri(entry.uri) && (
             ArchiveFormats.isPlaylist(entry.metadata.name, effectiveMime)
         )
+        // Entries inside a container can have incomplete or generic metadata. Their
+        // name is still a useful candidate hint, while ContainerNavigation verifies
+        // the bytes with the actual archive/filesystem reader before browsing.
+        val nestedContainerNameCandidate = ArchiveUri.isArchiveUri(entry.uri) &&
+            !ArchiveFormats.isPackagedFormat(entry.metadata.name, extensionMime) &&
+            ArchiveFormats.isArchive(entry.metadata.name, extensionMime)
         val isArchiveOrDisc = !AppsUri.isAppUri(entry.uri) && !isPlaylist && (
             (!extensionIdentityMismatch && ArchiveFormats.isArchive(entry.metadata.name, effectiveMime)) ||
+            nestedContainerNameCandidate ||
             (cachedMagic != null && (cachedMagic.isArchiveOrDiscImage || ArchiveFormats.isDiscImage(entry.metadata.name, cachedMagic.mimeType)))
         )
         val specificViewer=com.infinifolder.viewer.ViewerComponents.resolve(
             entry.copy(metadata=entry.metadata.copy(mimeType=effectiveMime)))?.describe()?.attributes?.get("viewerKind")
             ?.let {it!="hex"}==true
         if (!skipContainer && isArchiveOrDisc && !specificViewer && !isPkg && !externalOnly && !hasExternalDefault && !hasStaleOpenChoice) {
+            // A nested container may only expose a stream. Materialize that entry
+            // first so its own reader gets a seekable local source for verification.
+            if (ArchiveUri.isArchiveUri(entry.uri)) {
+                browseNestedArchive(entry)
+                return
+            }
             val loadingToken = beginEntryActionLoading("Checking container…") ?: return
             val generation = ++browserNavigationGeneration
             io.execute {
@@ -7192,14 +7201,16 @@ open class MainActivity : Activity(), DebugDumpObserver {
                 runOnUiThread {
                     finishEntryActionLoading(loadingToken)
                     if (isFinishing || isDestroyed || generation != browserNavigationGeneration) return@runOnUiThread
-                    if (verified) {
-                        if (ArchiveUri.isArchiveUri(entry.uri)) browseNestedArchive(entry)
-                        else navigate(ArchiveUri.toArchiveUri(entry.uri), displayName = entry.metadata.name)
-                    } else open(entry, externalOnly, confirmCommands, forceExternalChooser,
+                    if (verified) navigate(ArchiveUri.toArchiveUri(entry.uri), displayName = entry.metadata.name)
+                    else open(entry, externalOnly, confirmCommands, forceExternalChooser,
                         skipRawMetadata = true, skipMagic = true,
                         validatedMimeOverride = "application/octet-stream", skipContainer = true)
                 }
             }
+            return
+        }
+        if (!externalOnly && !hasExternalDefault && !hasStaleOpenChoice && extensionValidationFailed) {
+            openHexEditor(entry.copy(metadata = entry.metadata.copy(mimeType = "application/octet-stream")))
             return
         }
         if (!externalOnly && !hasExternalDefault && !hasStaleOpenChoice) {
@@ -11040,6 +11051,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             submenu("Settings", listOf(
                 appearanceMenu("Appearance and themes"),
                 action("Background operation access…") { BackgroundAccess.maybePrompt(this, force = true) },
+                action("Application notification badges…") { showNotificationBadgeSettings() },
                 action("Floating and embedded defaults…") { showBrowserDefaultsDialog() },
                 action("MIME and URI icon registry…") { startActivity(Intent(this, com.infinifolder.preview.IconRegistryEditorActivity::class.java)) },
                 action("Browse icon themes…") { showIconThemeDialog() },
@@ -11061,6 +11073,20 @@ open class MainActivity : Activity(), DebugDumpObserver {
                     action("Offload debug information") { DebugTools.offload(this) }
                 ) else emptyList())
         )
+    }
+
+    private fun showNotificationBadgeSettings() {
+        val enabled = AppNotificationBadges.enabled(this, false)
+        val granted = AppNotificationBadges.hasAccess(this)
+        val choices = arrayOf(if (enabled) "Disable badges" else "Enable badges",
+            if (granted) "Manage notification access" else "Grant notification access")
+        dialogBuilder().setTitle("Application notification badges")
+            .setItems(choices) { _, which ->
+                if (which == 0) AppNotificationBadges.setEnabled(this, false, !enabled)
+                else runCatching {
+                    startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                }.onFailure { Toast.makeText(this, "Notification access settings unavailable", Toast.LENGTH_SHORT).show() }
+            }.setNegativeButton("Cancel", null).show()
     }
 
     private fun showCommonLocationsSettings() {

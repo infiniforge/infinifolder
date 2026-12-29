@@ -22,6 +22,7 @@ class FileEntryCard(
     private val applicationCount: Int? = null,
     missingProgramInitially: Boolean = false,
     private val showLinkBadge: Boolean = true,
+    private val notificationBadgeOwnerPackage: String? = null,
 ) {
     companion object {
         /** Shared by measured cards and virtualized lists, including enlarged system fonts. */
@@ -197,6 +198,7 @@ class FileEntryCard(
 
         NetworkConnectionBadge.attach(icon, entry = entry)
         HiddenFileBadge.attach(icon, entry.metadata.isHidden, entry.metadata.isDirectory, selectedItem)
+        NotificationBadgeView.attach(icon, entry.uri, entry.metadata.isDirectory, notificationBadgeOwnerPackage)
         container.addView(icon)
         icon
     }

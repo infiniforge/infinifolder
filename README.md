@@ -12,11 +12,12 @@ An Android file browser with interchangeable storage providers, browsable archiv
 
 ## Current functionality
 
-- Local shared/removable storage, user-granted SAF sources, SFTP, FTP/FTPS, SMB and WebDAV. Virtual root groups accessible saved connections in **Network**, backed by one `.iflink` per connection under `/infini/folder/Network`; credentials stay separate and are never exposed in link labels.
+- Local shared/removable storage, user-granted SAF sources, SFTP, FTP/FTPS, SMB and WebDAV. **Raw USB drives** browses unmounted USB mass-storage devices using the same filesystem readers as disk images. Raw access starts read-only; writing requires an explicit unlock and a supported writable filesystem. See [USB storage](docs/usb-storage.md). Virtual root groups accessible saved connections in **Network**, backed by one `.iflink` per connection under `/infini/folder/Network`; credentials stay separate and are never exposed in link labels.
 - List, regular Grid, and Staggered Icons browsing, plus the navigation tree, breadcrumbs, persistent pinned targets, hold-to-drag files/selected sets and hover navigation. Same-device drops move; different/unknown devices copy. Drops onto pinned containers default to copy; empty pin-board space creates one link per drop. Two-finger rectangle selection leaves one finger available for scrolling. See [browser view modes](docs/navigation-menus-disk-usage.md#browser-view-modes).
 - Directory Properties keeps metadata visible when Android or a provider denies a recursive folder scan. Size/count totals show Unavailable with the reason; closing the dialog cancels the scan. See [behavior and validation](docs/directory-properties.md).
 - Shared nested File/Edit/View/Select/Settings menus; wildcard/regex selection; alphabetical, MIME, size, modified-time, and last-used sorting in either direction; configurable floating/embedded tint and border defaults with per-directory `.folder.xml` overrides; supported new-document/archive templates. Recursive name search is available from the main, floating, and embedded browser toolbars, with optional traversal into supported archives and filesystem images.
 - MIME-driven icons, application-package opening and explicit Browse for packaged containers such as APK/LOVE. Native links and .iflink shortcuts share resolution protections.
+- Macintosh containers include DMG, sparse images, Disk Copy 4.2, StuffIt, BinHex, MacBinary, AppleSingle, Compact Pro, PackIt and XAR; see [Macintosh format coverage](docs/macintosh-formats.md).
 - STL and G-code files have model/toolpath thumbnails from libinfinemesh and open in the separate InfiniMesh viewer when installed.
 - InfiniFolder bundles image and hex/raw-media inspectors. Text, Markdown, HTML, PDF, CSV, EPUB/document and font viewing is handled by the separate InfiniScribe application; audio/video playback is handled by InfiniMedia. From a directory or supported container, **Queue all media in InfiniMedia** sends the directory identity to Media. InfiniMedia uses libinfiniselect’s directory listing API to recursively find supported audio, video and image items and sort them alphabetically. InfiniFolder forwards supported resources to the matching companion app when installed, or uses the user's external-app choice.
 - Image animation includes IFF color cycling, indexed FLI/FLC, PNG-based MNG/APNG and platform GIF/WebP playback, with shared thumbnail decoding. Format subsets and device checks are documented in [image animation](docs/image-animation.md).
@@ -37,7 +38,7 @@ The [architecture audit](docs/architecture-audit.md) retains historical verifica
 ## Standalone build
 
 Application ID `com.infinifolder`: minSdk 26, compileSdk 36, targetSdk 35.
-Install JDK 17 or 21, Python 3, Android SDK platform 36/build tools 35.0.0,
+Install JDK 17 or 21, Python 3, Rust/Cargo, Android SDK platform 36/build tools 35.0.0,
 NDK 27.2.12479018 and CMake 3.22.1. Set `ANDROID_HOME` or `sdk.dir` in this
 checkout's untracked `local.properties`.
 

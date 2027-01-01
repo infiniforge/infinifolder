@@ -11,7 +11,7 @@
     },
     "libinfinicore": {
       "url": "https://github.com/infiniforge/libinfinicore.git",
-      "commit": "7d2be902363244a23482d7ba5409d9203de0fb22"
+      "commit": "2bcc0fe1687c38817bb6d4826e847578a70ce14c"
     },
     "libinfinimeta": {
       "url": "https://github.com/infiniforge/libinfinimeta.git",
@@ -39,11 +39,11 @@
     },
     "libinfiniui": {
       "url": "https://github.com/infiniforge/libinfiniui.git",
-      "commit": "143b89854b599fd4ecf0ad212d7057b897359712"
+      "commit": "26c87185b75ec8d12f903f586997975539b1e80f"
     },
     "libinfinivault": {
       "url": "https://github.com/infiniforge/libinfinivault.git",
-      "commit": "389afa1901a9e8368d9fc9963cb1a968cb2f550b"
+      "commit": "3cf69ba44600fb794e2a28133b19a619b4ead8e0"
     },
     "libinfinivideo": {
       "url": "https://github.com/infiniforge/libinfinivideo.git",

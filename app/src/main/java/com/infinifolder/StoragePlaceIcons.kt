@@ -60,6 +60,7 @@ internal class StoragePlaceIcons(context: Context) {
 
     /** Root artwork must also be inherited by links, tree rows, and directory listings. */
     fun forUri(uri: Uri): String? {
+        if (com.infinifolder.storage.UsbDriveProvider.owns(uri)) return "usb_storage"
         BrowserLocations.find(uri)?.let { return it.key }
         if (runtime.local.owns(uri)) {
             val file = runCatching { runtime.local.fileFor(uri) }.getOrNull() ?: return null

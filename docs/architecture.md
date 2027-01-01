@@ -166,3 +166,7 @@ The selector's EmbeddedBrowserDeviceTest was previously compiled but not execute
 because no ADB device was attached. Cross-app rendering/input and lifecycle
 acceptance remain pending on Android 11+ hardware with updated APKs installed;
 Play records its own build and native-core validation in its repository.
+
+## Physical USB storage
+
+StorageRuntime registers a USB mass-storage backend that presents each attachment as a fixed-length BlockDevice. Vault uses the existing partition and filesystem readers over that device. The provider owns Android USB permission, exclusive interface claims, and the per-attachment write lock. In-place filesystem mutations are explicitly selected for physical media through Vault's direct-device source predicate; file-backed disk images keep the existing snapshot and publication paths. See [USB storage](usb-storage.md) for supported transport, access controls and limitations.

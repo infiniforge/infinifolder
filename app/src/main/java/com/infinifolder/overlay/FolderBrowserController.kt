@@ -1615,9 +1615,15 @@ internal class FolderBrowserController(
                 val sourceUri = ArchiveUri.getSourceUri(cursorUri)
                 val sourceRef = sourceUri?.let(runtime.provider::refForUri)
                 if (sourceUri != null && sourceRef != null) {
-                    ref = sourceRef
-                    cursorUri = sourceUri
-                    cursorName = sourceUri.lastPathSegment ?: "Archive"
+                    if (runtime.usbDrives.isDrive(sourceUri)) {
+                        cursorUri = com.infinifolder.storage.UsbDriveProvider.ROOT
+                        ref = runtime.provider.refForUri(cursorUri)
+                        cursorName = "Raw USB drives"
+                    } else {
+                        ref = sourceRef
+                        cursorUri = sourceUri
+                        cursorName = sourceUri.lastPathSegment ?: "Archive"
+                    }
                     continue
                 }
             }
@@ -1999,6 +2005,8 @@ internal class FolderBrowserController(
 
         if (visible("network"))
             result += location("network", "Network", "Saved connections with configured access")
+        if (visible("raw_usb"))
+            addRoot(com.infinifolder.storage.UsbDriveProvider.ROOT, "Raw USB drives")
 
         runCatching {
             val ref =
@@ -2076,7 +2084,7 @@ internal class FolderBrowserController(
         var location = uri
         repeat(16) {
             if (!ArchiveUri.isArchiveUri(location))
-                return location.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+                return runtime.usbDrives.label(location) ?: location.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
                     ?: "Container"
             ArchiveUri.getEntryPath(location)
                 .trimEnd('/')
@@ -2289,6 +2297,9 @@ internal class FolderBrowserController(
                 }
             }
             val icon = card.attachIcon(initialIcon)
+            com.infinifolder.UsbDriveActions.attachLock(icon, runtime, entry.uri) { anchor ->
+                toggleUsbDrive(entry, anchor)
+            }
             val shortcutLabel = shortcutDisplayNames[entry.ref]
             val labelWidth =
                 if (horizontal != null && rows.size in 1..columns)
@@ -2398,6 +2409,10 @@ internal class FolderBrowserController(
             card.container.alpha = (if (entryKey in selectedEntries) 0.58f else 1f) *
                 (if (missingProgram) 0.5f else 1f)
             card.container.setOnClickListener {
+                if (runtime.usbDrives.isDrive(entry.uri)) {
+                    openUsbDrive(entry)
+                    return@setOnClickListener
+                }
                 if (horizontal != null && openEmbeddedSelections) {
                     ResourceUsageHistory.record(this@FolderBrowserController, entry.ref)
                     openLinkedUri(entry.uri)
@@ -2419,6 +2434,10 @@ internal class FolderBrowserController(
                 }
             }
             card.container.setOnLongClickListener {
+                if (runtime.usbDrives.isDrive(entry.uri)) {
+                    toggleUsbDrive(entry, card.container)
+                    return@setOnLongClickListener true
+                }
                 if (horizontal != null && openEmbeddedSelections &&
                     callerFileActions.singleOrNull()?.id == DOCK_CONFIGURATION_ACTION
                 ) {
@@ -2992,7 +3011,30 @@ internal class FolderBrowserController(
             .start()
     }
 
+    private fun openUsbDrive(entry: ResourceEntry) {
+        val generation = navigationGeneration
+        com.infinifolder.UsbDriveActions.open(this, runtime, entry.uri,
+            { windowView != null && generation == navigationGeneration }) { destination ->
+            show(destination, entry.metadata.name)
+        }
+    }
+
+    private fun toggleUsbDrive(entry: ResourceEntry, anchor: View) {
+        val generation = navigationGeneration
+        com.infinifolder.UsbDriveActions.toggle(this, runtime, entry.uri,
+            { windowView != null && generation == navigationGeneration },
+            confirm = { unlock ->
+                showEmbeddedActions(listOf("Unlock" to unlock, "Cancel" to {}),
+                    anchor = anchor, title = "Unlock USB drive for writes?",
+                    message = com.infinifolder.UsbDriveActions.unlockWarning)
+            }, refreshed = ::refresh)
+    }
+
     private fun activate(entry: ResourceEntry) {
+        if (runtime.usbDrives.isDrive(entry.uri)) {
+            openUsbDrive(entry)
+            return
+        }
         if (selectionMode) {
             if (SelectionLinkRouting.selectDocument(entry, embedded && selectLinkDocuments)) {
                 selectEntry(entry)

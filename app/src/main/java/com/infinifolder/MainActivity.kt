@@ -6017,6 +6017,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
             }
         }
         val icon = card.attachIcon(rawIcon)
+        UsbDriveActions.attachLock(icon, StorageRuntime.get(this), entry.uri) { toggleUsbDrive(entry) }
         // Shared stale-while-refresh artwork; source access stays in the visible-card worker.
         run {
             val artworkGeneration = loadGeneration
@@ -6185,6 +6186,10 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
 
         val onEntryClick = View.OnClickListener {
+            if (StorageRuntime.get(this).usbDrives.isDrive(entry.uri)) {
+                openUsbDrive(entry)
+                return@OnClickListener
+            }
             if (selectionMode) {
                 if (isSelected) selectedUris.remove(entry.uri) else selectedUris.add(entry.uri)
                 renderCurrentContents()
@@ -6919,9 +6924,33 @@ open class MainActivity : Activity(), DebugDumpObserver {
         }
     }
 
+    private fun openUsbDrive(entry: ResourceEntry) {
+        val generation = browserNavigationGeneration
+        UsbDriveActions.open(this, StorageRuntime.get(this), entry.uri,
+            { !isFinishing && !isDestroyed && generation == browserNavigationGeneration }) { destination ->
+            navigate(destination, displayName = entry.metadata.name)
+        }
+    }
+
+    private fun toggleUsbDrive(entry: ResourceEntry) {
+        val generation = browserNavigationGeneration
+        UsbDriveActions.toggle(this, StorageRuntime.get(this), entry.uri,
+            { !isFinishing && !isDestroyed && generation == browserNavigationGeneration },
+            confirm = { unlock ->
+                dialogBuilder().setTitle("Unlock USB drive for writes?")
+                    .setMessage(UsbDriveActions.unlockWarning)
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Unlock") { _, _ -> unlock() }.show()
+            }, refreshed = ::refreshCurrentLocation)
+    }
+
     private fun open(entry: ResourceEntry, externalOnly: Boolean = false, confirmCommands: Boolean = false,
         forceExternalChooser: Boolean = false, skipRawMetadata: Boolean = false, skipMagic:Boolean=false,
         validatedMimeOverride: String? = null, skipContainer: Boolean = false) {
+        if (StorageRuntime.get(this).usbDrives.isDrive(entry.uri)) {
+            openUsbDrive(entry)
+            return
+        }
         ResourceUsageHistory.record(this, entry.ref)
         if (!entry.metadata.isDirectory && entry.metadata.name.endsWith(".incomplete", true) && !externalOnly) {
             resumeIncompleteDownload(entry.ref)
@@ -7176,18 +7205,20 @@ open class MainActivity : Activity(), DebugDumpObserver {
         // Entries inside a container can have incomplete or generic metadata. Their
         // name is still a useful candidate hint, while ContainerNavigation verifies
         // the bytes with the actual archive/filesystem reader before browsing.
+        val macContainerCandidate = com.infinifolder.archive.MacArchiveFormats.isLegacy(entry.metadata.name) ||
+            com.infinifolder.archive.MacArchiveFormats.imageExtensions.contains(extension)
         val nestedContainerNameCandidate = ArchiveUri.isArchiveUri(entry.uri) &&
             !ArchiveFormats.isPackagedFormat(entry.metadata.name, extensionMime) &&
             ArchiveFormats.isArchive(entry.metadata.name, extensionMime)
         val isArchiveOrDisc = !AppsUri.isAppUri(entry.uri) && !isPlaylist && (
             (!extensionIdentityMismatch && ArchiveFormats.isArchive(entry.metadata.name, effectiveMime)) ||
-            nestedContainerNameCandidate ||
+            nestedContainerNameCandidate || macContainerCandidate ||
             (cachedMagic != null && (cachedMagic.isArchiveOrDiscImage || ArchiveFormats.isDiscImage(entry.metadata.name, cachedMagic.mimeType)))
         )
         val specificViewer=com.infinifolder.viewer.ViewerComponents.resolve(
             entry.copy(metadata=entry.metadata.copy(mimeType=effectiveMime)))?.describe()?.attributes?.get("viewerKind")
             ?.let {it!="hex"}==true
-        if (!skipContainer && isArchiveOrDisc && !specificViewer && !isPkg && !externalOnly && !hasExternalDefault && !hasStaleOpenChoice) {
+        if (!skipContainer && isArchiveOrDisc && (!specificViewer || macContainerCandidate) && !isPkg && !externalOnly && !hasExternalDefault && !hasStaleOpenChoice) {
             // A nested container may only expose a stream. Materialize that entry
             // first so its own reader gets a seekable local source for verification.
             if (ArchiveUri.isArchiveUri(entry.uri)) {
@@ -7402,6 +7433,9 @@ open class MainActivity : Activity(), DebugDumpObserver {
         fun buildStaticTailItems(): List<HomeItem> {
             val tail = mutableListOf<HomeItem>()
             tail += networkHomeItem()
+            tail += HomeItem("🔌", "Raw USB drives", "Direct USB access to unmounted drives",
+                { openRoot(com.infinifolder.storage.UsbDriveProvider.ROOT, rememberAuthorizedRoot = false) },
+                treeKey = "raw_usb", treeUri = com.infinifolder.storage.UsbDriveProvider.ROOT, treeExpandable = false, placeId = "usb_storage")
             val connections = savedConnections()
             tail += rootContainerLinks
                 .filterNot { (_, shortcut) -> NetworkConnectionsDirectory.isConnectionLink(shortcut.targetUri, connections) }
@@ -13572,6 +13606,13 @@ open class MainActivity : Activity(), DebugDumpObserver {
 
     private var entryMenuRequest = 0
     private fun showEntryMenu(entry: ResourceEntry) {
+        val usb = StorageRuntime.get(this).usbDrives
+        if (usb.isDrive(entry.uri)) {
+            dialogBuilder().setTitle(entry.metadata.name).setItems(arrayOf(
+                "Browse filesystem", if (usb.isUnlocked(entry.uri)) "Lock (read-only)" else "Unlock for writes"
+            )) { _, which -> if (which == 0) openUsbDrive(entry) else toggleUsbDrive(entry) }.show()
+            return
+        }
         val request = ++entryMenuRequest
         val location = loadGeneration
         io.execute {
@@ -16794,6 +16835,7 @@ open class MainActivity : Activity(), DebugDumpObserver {
     private fun dialogContext() = ContextThemeWrapper(this, if (dark) R.style.AppTheme_Dark else R.style.AppTheme)
     private fun dialogBuilder() = android.app.AlertDialog.Builder(dialogContext())
     private fun displayNameFor(treeUri: Uri): String? = try {
+        (if (com.infinifolder.storage.UsbDriveProvider.owns(treeUri)) StorageRuntime.get(this).usbDrives.label(treeUri) else null) ?:
         BrowserLocations.find(treeUri)?.title ?: if (treeUri == ContainerLinksProvider.ROOT) "Virtual root" else
         if (treeUri == com.infinifolder.storage.PartialDownloadsProvider.ROOT) "Unfinished downloads" else
         if (treeUri == com.infinifolder.storage.RecentExternalLinksProvider.ROOT) "Recent external links" else

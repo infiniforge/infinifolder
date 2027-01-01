@@ -120,3 +120,7 @@ Dated validation and migration reports retain the scope of their recorded revisi
 - [WebDAV provider](webdav-support.md).
 
 - [7z metadata browsing and bounded decoder overhead](archive-decoder-memory.md).
+
+- [Direct USB mass storage and native removable volumes](usb-storage.md).
+
+- [Macintosh archives and disk images](macintosh-formats.md).

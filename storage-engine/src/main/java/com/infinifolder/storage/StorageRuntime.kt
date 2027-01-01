@@ -26,6 +26,7 @@ class StorageRuntime private constructor(context: Context) {
     val archives = ArchiveStorageProvider(app, local, cacheRootProvider = {
         FolderDataPaths.archiveCacheRoot(app, local)
     })
+    val usbDrives = UsbDriveProvider(app)
     val apps = AppsStorageProvider(app)
     val containerLinks = ContainerLinksProvider(app)
     val partialDownloads = PartialDownloadsProvider(app)
@@ -43,7 +44,7 @@ class StorageRuntime private constructor(context: Context) {
         register(SafProviderFactory()); register(sftpFactory); register(ftpFactory); register(smbFactory); register(webDavFactory)
         installDiscovered(app) { id -> connections.list().firstOrNull { it.id==id } }
     }
-    val provider = RoutingStorageProvider(*(listOf(local, archives, apps, sftp, ftp, smb, webdav, torrents, containerLinks, partialDownloads, recentExternalLinks, SafProvider(app.contentResolver)) +
+    val provider = RoutingStorageProvider(*(listOf(local, archives, usbDrives, apps, sftp, ftp, smb, webdav, torrents, containerLinks, partialDownloads, recentExternalLinks, SafProvider(app.contentResolver)) +
         registry.sourceTypes().filter { it.id !in setOf("saf","sftp","ftp","smb","webdav") }.mapNotNull { registry.create(it.id,app.contentResolver) }).toTypedArray(),
         uriResolver = { uri -> if (ContainerUris.networkType(uri) == null) uri else ContainerUris.resolve(uri, connections.list()) })
     private val knownSourceTypes=java.util.concurrent.ConcurrentHashMap.newKeySet<String>().apply {addAll(registry.sourceTypes().map {it.id})}
@@ -95,6 +96,8 @@ class StorageRuntime private constructor(context: Context) {
                 if (!image) throw IOException("Virtual root accepts links to containers, not regular files")
             }
         }
+        archives.directDeviceSource = usbDrives::isDrive
+        usbDrives.onAccessChanged = archives::invalidateAccessHints
         archives.sourceProvider = provider
         archives.deviceResolver = { uri, writable -> SeekableSourceResolver.resolve(provider, uri, writable) }
         archives.streamResolver = { uri ->

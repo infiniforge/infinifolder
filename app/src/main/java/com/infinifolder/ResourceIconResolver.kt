@@ -241,6 +241,10 @@ class ResourceIconResolver(context: Context) {
     }
     fun resolve(entry: ResourceEntry, size: Int, deferCacheWrite: Boolean = false): Icon {
         require(size>0)
+        // Never acquire a physical disk merely to identify its artwork.
+        if (com.infinifolder.storage.UsbDriveProvider.owns(entry.uri))
+            return fallback(entry, size).copy(bitmap = theme.resolvePlaceIcon("usb_storage", size),
+                fallback = "🔌", source = "place-theme")
         if(Thread.currentThread().isInterrupted) return fallback(entry,size)
         // Link badges follow the destination even when explicit artwork/cache wins.
         if (!entry.metadata.isDirectory && ShortcutInfo.isShortcut(entry.metadata.name, entry.metadata.mimeType)) shortcutInfo(entry)
